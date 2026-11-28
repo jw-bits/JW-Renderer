@@ -1,10 +1,11 @@
 "use strict";
 
 /*
-    Physics Test - Phase 1b of docs/physics_plan.md: bodies stepped by the
-    PhysicsBatcher, held in a Scene, with debug lines over them. There's no
-    collision yet (Phase 2), so falling things fall through everything; one
-    that drops below the view is teleported back up top (a setPosition()).
+    Physics Test - Phases 1 and 2 of docs/physics_plan.md: bodies stepped by
+    the PhysicsBatcher, held in a Scene, with debug lines over them. Contacts
+    are found and reported (Phase 2), but nothing pushes yet (Phase 3), so
+    falling things fall through everything; one that drops below the view is
+    teleported back up top (a setPosition()).
 
         Boxes        Dynamic, each a Rect2D drawn on its PhysicsEntity, one with a label
                      child riding on it
@@ -12,12 +13,18 @@
         Platform     Kinematic, at its own velocity: setLinearVelocity(), reversed at the edges
         Swinger      Kinematic, moved by its Entity: setPosition() / setRotation() each frame
         Arm          A plain Entity turning, with a static ledge child following it
+        Zone         A static sensor (SensorZone): counts what's inside it from its
+                     _onContactBegin() / _onContactEnd(), and lights up while anything is
+
+    Debug lines: shapes yellow while touching something, sensors cyan; each
+    contact point a red dot with a line along its normal.
 
     Keys:
         B / C        Drops a box / a circle from the pointer (or the top middle)
         Space        Pauses and resumes
         Right        While paused: one 1/60 s frame
-        D            Toggles the debug lines
+        D            Toggles the debug lines (shapes and contacts)
+        A            Toggles the broad-phase boxes
         G            Toggles gravity (the status line at the top shows whether it's on)
         R            Starts again
 */
@@ -39,6 +46,8 @@ const Colors = {
     kPlatform: new Vector4(0.45, 0.5, 0.9, 1.0),
     kSwinger: new Vector4(0.6, 0.45, 0.85, 1.0),
     kLedge: new Vector4(0.4, 0.75, 0.45, 1.0),
+    kZone: new Vector4(0.16, 0.26, 0.29, 1.0),
+    kZoneLit: new Vector4(0.2, 0.5, 0.55, 1.0),
     kText: new Vector4(0.92, 0.92, 0.95, 1.0),
     kHelp: new Vector4(0.7, 0.72, 0.78, 1.0)
 };
@@ -61,6 +70,7 @@ let gArm = null;
 let gTime = 0.0;
 let gIsPaused = false;
 let gShowDebug = true;
+let gShowBoxes = false;
 let gHasGravity = true;
 let gSpawned = 0;
 let gPrevTS = 0.0;
@@ -154,8 +164,8 @@ function appRender()
 
     gScene.submit(gBatcher);
 
-    if (gShowDebug === true)
-        gPhysics.submitDebug(gBatcher, Layers.kDebug);
+    if (gShowDebug === true || gShowBoxes === true)
+        gPhysics.submitDebug(gBatcher, Layers.kDebug, { shapes: gShowDebug, contacts: gShowDebug, boxes: gShowBoxes });
 
     updateStatus();
     gStatus.submit(gBatcher, Layers.kText);
@@ -170,6 +180,11 @@ function buildScene()
     gScene = new Scene();
     gTime = 0.0;
     gSpawned = 0;
+
+    // The sensor zone first, so everything else is drawn over it
+    const zone = new SensorZone(440, 170);
+    zone.setPosition(960, 470);
+    gScene.add(zone, Layers.kWorld);
 
     for (let i = 0; i < 6; ++i)
         spawnBox(300 + (i * 250), 700 + ((i % 3) * 120));
@@ -258,6 +273,49 @@ function spawnCircle(x, y)
         return ball;
 }
 
+/*
+    SensorZone - A static sensor box that counts the shapes inside it: its
+    contact handlers are called as shapes start and stop overlapping it
+    (sensors have no points, and nothing is pushed). Lit while it holds any.
+*/
+class SensorZone extends PhysicsEntity
+{
+    #inside;
+    #label;
+
+    constructor(w, h)
+    {
+        super("zone");
+        this.#inside = 0;
+        this.setModel(rectFor(w, h));
+        this.setColor(Colors.kZone);
+
+        this.#label = makeText("sensor: 0 inside", 22, Colors.kText, 0, 0);
+        this.addChild(this.#label);
+
+        this.addBody(gPhysics, PhysicsBodyType.kStatic);
+        this.addBox(w, h, { sensor: true });
+    }
+
+    _onContactBegin(other, contact)
+    {
+        ++this.#inside;
+        this.#show();
+    }
+
+    _onContactEnd(other, contact)
+    {
+        --this.#inside;
+        this.#show();
+    }
+
+    #show()
+    {
+        this.setColor((this.#inside > 0) ? Colors.kZoneLit : Colors.kZone);
+        this.#label.getModel().setText(`sensor: ${this.#inside} inside`);
+    }
+}
+
 // A centered white Rect2D of w x h, shared by every Entity of that size (each has its own color)
 function rectFor(w, h)
 {
@@ -285,12 +343,12 @@ function applyGravity()
 function updateHelp()
 {
     const pause = gIsPaused ? "Space: resume   Right: step" : "Space: pause";
-    gHelp.getModel().setText(`B / C: drop a box / circle   ${pause}   D: toggle debug lines   G: toggle gravity   R: restart   (no collision until Phase 2)`);
+    gHelp.getModel().setText(`B / C: drop a box / circle   ${pause}   D: toggle debug   A: toggle boxes   G: toggle gravity   R: restart   (nothing pushes until Phase 3)`);
 }
 
 function updateStatus()
 {
-    const text = `Bodies ${gPhysics.getBodyCount()}   Steps last frame ${gPhysics.getLastStepCount()}   Alpha ${gPhysics.getAlpha().toFixed(2)}` +
+    const text = `Bodies ${gPhysics.getBodyCount()}   Contacts ${gPhysics.getContactCount()}   Steps last frame ${gPhysics.getLastStepCount()}   Alpha ${gPhysics.getAlpha().toFixed(2)}` +
                  `   Gravity ${gHasGravity ? "on" : "off"}${gIsPaused ? "   (paused)" : ""}`;
 
     if (gStatus.getModel().getText() !== text)
@@ -319,6 +377,8 @@ function onInputEvent(e)
         appUpdate(STEP_SECONDS);
     else if (e.code === KeyCode.kD)
         gShowDebug = !gShowDebug;
+    else if (e.code === KeyCode.kA)
+        gShowBoxes = !gShowBoxes;
     else if (e.code === KeyCode.kG)
     {
         gHasGravity = !gHasGravity;

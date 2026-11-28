@@ -28,8 +28,10 @@
         density       Mass per square design unit, 1 by default. Changing it works the body's mass out again.
         friction      0 or more, 0.2 by default (used from Phase 3)
         restitution   Bounciness, 0 or more, 0 by default (used from Phase 3)
-        sensor        Reports contacts without colliding (used from Phase 2)
-        filter        category, mask and group bits (used from Phase 2)
+        sensor        Reports contacts (begin and end, with no points) without colliding,
+                      and never wakes a body
+        filter        category, mask and group bits (see _shouldCollide()); changing them
+                      checks the shape's contacts again at the next step
 
     Polygons: 3 - 12 points, in either winding, convex, with no three in a line
     and none closer together than the linear slop (PhysicsTolerances). Box2D
@@ -51,9 +53,13 @@ class PhysicsShape
     // Internal (js/physics): the PhysicsBody it's on, or null once removed
     body;
 
+    // Internal (js/physics): its PhysicsProxy in the batcher's broad-phase, or null while the body isn't in one
+    proxy;
+
     constructor(type)
     {
         this.#type = type;
+        this.proxy = null;
         this.#density = PhysicsDefines.kDefaultDensity;
         this.#friction = PhysicsDefines.kDefaultFriction;
         this.#restitution = PhysicsDefines.kDefaultRestitution;
@@ -106,6 +112,10 @@ class PhysicsShape
         }
 
         const densityChanged = (o.density !== undefined && o.density !== this.#density);
+        const sensorChanged = (o.sensor !== undefined && o.sensor !== this.#isSensor);
+        const filterChanged = (o.category !== undefined && o.category !== this.#category) ||
+                              (o.mask !== undefined && o.mask !== this.#mask) ||
+                              (o.group !== undefined && o.group !== this.#group);
 
         this.#density = o.density ?? this.#density;
         this.#friction = o.friction ?? this.#friction;
@@ -115,8 +125,17 @@ class PhysicsShape
         this.#mask = o.mask ?? this.#mask;
         this.#group = o.group ?? this.#group;
 
-        if (densityChanged === true && this.body !== null)
+        if (this.body === null)
+            return true;
+
+        if (densityChanged === true)
             this.body.resetMassData();
+
+        if (sensorChanged === true)
+            this.body.setAwake(true); // As Box2D's setSensor()
+
+        if (filterChanged === true)
+            this.body.batcher?._refilter(this);
 
         return true;
     }
@@ -146,10 +165,26 @@ class PhysicsShape
     // The box around it in the body's space, written into out (a Bounds2D) and returned
     getLocalBounds(out = new Bounds2D()) { return out; }
 
+    // The box around it (skin included) with its body at pose xf ({ p, qs, qc }), into out { minX, minY, maxX, maxY } (Box2D's computeAABB)
+    computeAABB(out, xf) { }
+
     // True if point (body space) is inside it
     containsPoint(point) { return false; }
 
     // *** Internal Methods ***
+
+    /*
+        Whether the filters let this and that collide (Box2D's Fixture.shouldCollide()):
+        sharing a group other than 0 decides it (positive: always, negative: never);
+        otherwise each one's mask must include the other's category.
+    */
+    _shouldCollide(that)
+    {
+        if (that.#group === this.#group && that.#group !== 0)
+            return (that.#group > 0);
+
+        return ((that.#mask & this.#category) !== 0 && (that.#category & this.#mask) !== 0);
+    }
 
     // Checks the options object shape factories take (null for none)
     static _checkOptions(options, where)
@@ -231,6 +266,18 @@ class PhysicsCircle extends PhysicsShape
             return out;
     }
 
+    computeAABB(out, xf)
+    {
+        const c = this.center;
+        const px = (xf.qc * c.x) - (xf.qs * c.y) + xf.p.x;
+        const py = (xf.qs * c.x) + (xf.qc * c.y) + xf.p.y;
+
+        out.minX = px - this.radius;
+        out.minY = py - this.radius;
+        out.maxX = px + this.radius;
+        out.maxY = py + this.radius;
+    }
+
     containsPoint(point)
     {
         const dx = point.x - this.center.x;
@@ -250,6 +297,7 @@ class PhysicsPolygon extends PhysicsShape
     vertices;   // Vector2s, counter-clockwise
     normals;    // Vector2s: normals[i] is the outward normal of vertices[i] -> vertices[i + 1]
     centroid;   // Vector2
+    radius;     // The skin around it (PhysicsTolerances.polygonRadius), set by rebuild(): contacts count it as part of the shape
 
     #base;      // The points at scale 1, counter-clockwise (Vector2s)
 
@@ -257,6 +305,7 @@ class PhysicsPolygon extends PhysicsShape
     constructor(points)
     {
         super(PhysicsShapeType.kPolygon);
+        this.radius = 0.0;
         this.#base = points;
         this.count = points.length;
         this.vertices = points.map((p) => new Vector2(p.x, p.y));
@@ -410,6 +459,7 @@ class PhysicsPolygon extends PhysicsShape
             this.vertices[i].set(scaled[i]);
 
         PhysicsPolygon.#finish(this.vertices, this.normals, this.centroid);
+        this.radius = tolerances.polygonRadius;
             return true;
     }
 
@@ -465,6 +515,28 @@ class PhysicsPolygon extends PhysicsShape
             out.expandByXY(this.vertices[i].x, this.vertices[i].y);
 
         return out;
+    }
+
+    computeAABB(out, xf)
+    {
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+
+        for (let i = 0; i < this.count; ++i)
+        {
+            const v = this.vertices[i];
+            const x = (xf.qc * v.x) - (xf.qs * v.y) + xf.p.x;
+            const y = (xf.qs * v.x) + (xf.qc * v.y) + xf.p.y;
+
+            minX = Math.min(minX, x);
+            maxX = Math.max(maxX, x);
+            minY = Math.min(minY, y);
+            maxY = Math.max(maxY, y);
+        }
+
+        out.minX = minX - this.radius;
+        out.minY = minY - this.radius;
+        out.maxX = maxX + this.radius;
+        out.maxY = maxY + this.radius;
     }
 
     containsPoint(point)

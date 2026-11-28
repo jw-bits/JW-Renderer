@@ -54,8 +54,30 @@
     applied). Forces are dropped after each update that steps. Impulses
     change the velocity at once.
 
-    Phase 1: gravity, velocities, forces, damping and kinematic moves; no
-    collision (Phase 2), solver (Phase 3) or sleeping (Phase 3).
+    Collision (physics_collision.js): each shape of an added body has a fat
+    box in the broad-phase. Each step, as Box2D's World.step() does: the
+    contact pairs are checked (a pair whose boxes no longer overlap is
+    dropped; one where neither body is awake and moving is left as it was),
+    the bodies move, their boxes follow, and boxes that newly overlap make
+    new pairs. A pair needs a dynamic body on one side. Teleports and moved
+    static bodies are caught up at the start of update(). A pair starting or
+    stopping touching wakes both bodies.
+
+    Filters (PhysicsShape's category, mask and group) decide whether a pair is
+    made; a sensor pair is checked by overlap (GJK) and has no points.
+
+    Contact events: a pair starting or stopping touching (or a touching one
+    dropped: its boxes parted, a filter changed, or a shape or body removed)
+    queues a begin or an end. After the steps, before the poses are written,
+    each goes to both entities' _onContactBegin() / _onContactEnd() with a
+    PhysicsContact (see physics_contact.js), in order. A handler's adds and
+    removes wait as usual, and the ends a removal makes go out in the same
+    pass. Outside update(), a removal's ends go out at once. unload() makes
+    none.
+
+    Phase 2: gravity, velocities, forces, damping, kinematic moves, contacts
+    and their events; bodies still pass through each other (the solver and
+    sleeping are Phase 3).
 */
 class PhysicsBatcher
 {
@@ -68,6 +90,12 @@ class PhysicsBatcher
     static kKinematicColor = Object.freeze(new Vector4(0.5, 0.6, 1.0, 1.0));
     static kDynamicColor = Object.freeze(new Vector4(1.0, 0.7, 0.6, 1.0));
     static kSleepingColor = Object.freeze(new Vector4(0.6, 0.6, 0.6, 1.0));
+    static kSensorColor = Object.freeze(new Vector4(0.4, 0.85, 0.9, 1.0));
+    static kTouchingColor = Object.freeze(new Vector4(1.0, 0.95, 0.35, 1.0));
+    static kContactColor = Object.freeze(new Vector4(1.0, 0.3, 0.3, 1.0));
+    static kBoxColor = Object.freeze(new Vector4(0.45, 0.45, 0.55, 1.0));
+    static #kDotSize = 8.0;           // Contact points' dots, design units
+    static #kNormalLength = 24.0;     // Their normal lines
 
     #isLoaded;
     #tolerances;      // PhysicsTolerances for the units per meter
@@ -84,6 +112,22 @@ class PhysicsBatcher
     #lastSteps;       // Steps the last update() ran
     #debugLine;       // Rect2D for submitDebug(), made when first needed
     #debugLineWidth;
+    #broadPhase;      // PhysicsBroadPhase
+    #pairs;           // PhysicsContactPairs, in the order made (dropped ones are taken out at the next step)
+    #findPairs;       // A shape was added or placed: look for new pairs before the next step's checks
+    #aabb1;           // Scratch boxes for the broad-phase
+    #aabb2;
+    #xf0;             // Scratch pose (#sweepStart())
+    #onNewPair;       // The broad-phase's addPair callback
+    #events;          // Contact events waiting to be handed out: { isBegin, shapeA, shapeB, bodyA, bodyB, manifold, isSensor }
+    #eventPool;       // Spent events, for reuse
+    #contact;         // The PhysicsContact handed to handlers
+    #dispatching;     // Handing events out now
+    #holds;           // Calls holding events back until they finish (see #detachCollision())
+    #debugTouching;   // Scratch Set for submitDebug()
+    #debugXfA;        // Scratch poses for submitDebug()
+    #debugXfB;
+    #debugWorld;
 
     // unitsPerMeter: design units per meter (above 0), 100 by default; Box2D's tolerances are scaled by it
     constructor(unitsPerMeter = PhysicsDefines.kDefaultUnitsPerMeter)
@@ -109,6 +153,22 @@ class PhysicsBatcher
         this.#lastSteps = 0;
         this.#debugLine = null;
         this.#debugLineWidth = 2.0;
+        this.#broadPhase = new PhysicsBroadPhase(this.#tolerances);
+        this.#pairs = [];
+        this.#findPairs = false;
+        this.#aabb1 = { minX: 0.0, minY: 0.0, maxX: 0.0, maxY: 0.0 };
+        this.#aabb2 = { minX: 0.0, minY: 0.0, maxX: 0.0, maxY: 0.0 };
+        this.#xf0 = { p: new Vector2(), qs: 0.0, qc: 1.0 };
+        this.#onNewPair = (proxyA, proxyB) => this.#addPair(proxyA.shape, proxyB.shape);
+        this.#events = [];
+        this.#eventPool = [];
+        this.#contact = new PhysicsContact();
+        this.#dispatching = false;
+        this.#holds = 0;
+        this.#debugTouching = new Set();
+        this.#debugXfA = { p: new Vector2(), qs: 0.0, qc: 1.0 };
+        this.#debugXfB = { p: new Vector2(), qs: 0.0, qc: 1.0 };
+        this.#debugWorld = PhysicsManifold.makeWorld();
     }
 
     // *** Loading ***
@@ -149,6 +209,10 @@ class PhysicsBatcher
 
         this.#bodies.length = 0;
         this.#pending.length = 0;
+        this.#pairs.length = 0;
+        this.#broadPhase.clear();
+        this.#findPairs = false;
+        this.#events.length = 0;       // unload() ends no contacts
         this.#accumulator = 0.0;
         this.#alpha = 0.0;
         this.#lastSteps = 0;
@@ -258,6 +322,20 @@ class PhysicsBatcher
     // True during update()
     isUpdating() { return (this.#passes > 0); }
 
+    // Pairs of shapes touching, as of the last step
+    getContactCount()
+    {
+        let n = 0;
+
+        for (const pair of this.#pairs)
+        {
+            if (pair.isAlive === true && pair.isTouching === true)
+                ++n;
+        }
+
+        return n;
+    }
+
     // *** Updating ***
 
     /*
@@ -290,7 +368,10 @@ class PhysicsBatcher
             --this.#passes;
 
             if (this.#passes === 0)
+            {
                 this.#applyPending();
+                this.#dispatchEvents();    // Any queued after the poses were written (e.g. a removal in _writePose())
+            }
         }
 
         return true;
@@ -312,13 +393,19 @@ class PhysicsBatcher
     }
 
     /*
-        Queues every body's shapes as lines on batcher's layer, where their Entities
-        are drawn: static green, kinematic blue, dynamic orange, asleep grey. A
-        circle shows a line from its center, to see it turn. Returns how many lines,
-        or -1 (with a console.error) if batcher isn't a Batcher or the line model
-        can't be built (it needs WGLV.init()).
+        Queues debug lines on batcher's layer. options: { shapes, contacts, boxes },
+        each optional:
+            shapes      true by default: every body's shapes, where their Entities are
+                        drawn: static green, kinematic blue, dynamic orange, asleep grey,
+                        sensors cyan, and yellow while touching something. A circle
+                        shows a line from its center, to see it turn.
+            contacts    true by default: each contact point as a red dot, with a short
+                        line along the normal (from A to B)
+            boxes       false by default: the broad-phase's fat boxes, grey
+        Returns how many lines, or -1 (with a console.error) if batcher isn't a
+        Batcher or the line model can't be built (it needs WGLV.init()).
     */
-    submitDebug(batcher, layer = 0)
+    submitDebug(batcher, layer = 0, options = null)
     {
         if ((batcher instanceof Batcher) === false)
         {
@@ -326,58 +413,28 @@ class PhysicsBatcher
                 return -1;
         }
 
+        if (options !== null && typeof options !== "object")
+        {
+            console.error("PhysicsBatcher.submitDebug(): options must be an object, e.g. { boxes: true }, or left out");
+                return -1;
+        }
+
         if (this.#debugLine === null && this.#buildDebugLine() === false)
             return -1;
 
+        const showShapes = (options?.shapes ?? true) === true;
+        const showContacts = (options?.contacts ?? true) === true;
+        const showBoxes = (options?.boxes ?? false) === true;
         let count = 0;
 
-        for (const body of this.#bodies)
-        {
-            if (body.isAdded === false)
-                continue;
+        if (showShapes === true)
+            count += this.#submitShapes(batcher, layer);
 
-            const color = (body.isStatic() === true) ? PhysicsBatcher.kStaticColor :
-                          (body.awake === false) ? PhysicsBatcher.kSleepingColor :
-                          (body.isKinematic() === true) ? PhysicsBatcher.kKinematicColor : PhysicsBatcher.kDynamicColor;
-            const t = body.entity.getWorldTransform();
-            const x = t.getX(), y = t.getY();
-            const s = Math.sin(t.getRotation()), c = Math.cos(t.getRotation());
-            const toX = (px, py) => x + (c * px) - (s * py);
-            const toY = (px, py) => y + (s * px) + (c * py);
+        if (showContacts === true)
+            count += this.#submitContacts(batcher, layer);
 
-            for (const shape of body.shapes)
-            {
-                if (shape instanceof PhysicsPolygon)
-                {
-                    const v = shape.vertices;
-
-                    for (let i = 0; i < shape.count; ++i)
-                    {
-                        const a = v[i], b = v[(i + 1) % shape.count];
-                        this.#submitLine(batcher, toX(a.x, a.y), toY(a.x, a.y), toX(b.x, b.y), toY(b.x, b.y), layer, color);
-                    }
-
-                    count += shape.count;
-                }
-                else if (shape instanceof PhysicsCircle)
-                {
-                    const n = PhysicsDefines.kCircleDebugSegments;
-                    const cx = shape.center.x, cy = shape.center.y, r = shape.radius;
-
-                    for (let i = 0; i < n; ++i)
-                    {
-                        const a0 = (i / n) * MathDefines.kTwoPi;
-                        const a1 = ((i + 1) / n) * MathDefines.kTwoPi;
-                        const ax = cx + (r * Math.cos(a0)), ay = cy + (r * Math.sin(a0));
-                        const bx = cx + (r * Math.cos(a1)), by = cy + (r * Math.sin(a1));
-                        this.#submitLine(batcher, toX(ax, ay), toY(ax, ay), toX(bx, by), toY(bx, by), layer, color);
-                    }
-
-                    this.#submitLine(batcher, toX(cx, cy), toY(cx, cy), toX(cx + r, cy), toY(cx + r, cy), layer, color);
-                    count += n + 1;
-                }
-            }
-        }
+        if (showBoxes === true)
+            count += this.#submitBoxes(batcher, layer);
 
         return count;
     }
@@ -395,11 +452,15 @@ class PhysicsBatcher
 
         this.#bodies.push(body);
         body.isAdded = true;
+        this.#attachCollision(body);
     }
 
     // PhysicsEntity.removeBody(): left out at once, out of the list now or once the update ends
     _removeBody(body)
     {
+        if (body.isAdded === true)
+            this.#detachCollision(body);
+
         body.isAdded = false;
 
         if (this.#passes > 0)
@@ -417,7 +478,78 @@ class PhysicsBatcher
 
         if (j !== -1)
             this.#pending.splice(j, 1);
+
+        this.#dispatchIfIdle(); // Its contacts' ends, now it's gone
     }
+
+    // PhysicsEntity: shape was put on body (already in body.shapes)
+    _addShape(shape)
+    {
+        if (shape.body !== null && shape.body.isAdded === true)
+            this.#createProxy(shape, shape.body);
+    }
+
+    // PhysicsEntity: shape is coming off its body (still in body.shapes): its pairs and box go
+    _removeShape(shape)
+    {
+        if (shape.proxy === null)
+            return;
+
+        const body = shape.body;
+        ++this.#holds;
+
+        try
+        {
+            for (const pair of body.pairs.slice())
+            {
+                if (pair.shapeA === shape || pair.shapeB === shape)
+                    this.#destroyPair(pair);
+            }
+
+            this.#broadPhase.destroyProxy(shape.proxy);
+            shape.proxy = null;
+        }
+        finally
+        {
+            --this.#holds;
+        }
+    }
+
+    // PhysicsEntity, once a change is complete (a shape removed): hands out any events it made, unless an update() is running
+    _dispatchEvents() { this.#dispatchIfIdle(); }
+
+    // PhysicsShape.setOptions(): shape's filter changed: its pairs are checked again, and its box looked at for new ones, at the next step (Fixture.refilter())
+    _refilter(shape)
+    {
+        if (shape.body === null || shape.body.isAdded === false)
+            return;
+
+        for (const pair of shape.body.pairs)
+        {
+            if (pair.shapeA === shape || pair.shapeB === shape)
+                pair.needsFilter = true;
+        }
+
+        if (shape.proxy !== null)
+            this.#broadPhase.touchProxy(shape.proxy);
+    }
+
+    // PhysicsBody.rebuildShapes(): the shapes changed size, so the body's pairs start over and its boxes are made again
+    _onShapesRebuilt(body)
+    {
+        if (body.isAdded === false)
+            return;
+
+        this.#detachCollision(body);
+        this.#attachCollision(body);
+        this.#dispatchIfIdle();
+    }
+
+    // Tests: the live contact pairs, in the order made
+    _getPairs() { return this.#pairs.filter((pair) => pair.isAlive === true); }
+
+    // Tests: the broad-phase
+    _getBroadPhase() { return this.#broadPhase; }
 
     // *** Internal Methods ***
 
@@ -430,6 +562,17 @@ class PhysicsBatcher
         {
             if (body.isAdded === true)
                 body.entity._readMoves();
+        }
+
+        // Bodies placed since the last update (teleports, re-placed static bodies, kinematic targets reached): their boxes follow
+        for (const body of bodies)
+        {
+            if (body.isAdded === true && body.needsSync === true)
+            {
+                this.#synchronizeShapes(body, body, false);
+                body.needsSync = false;
+                this.#findPairs = true;
+            }
         }
 
         // How many steps this frame
@@ -515,6 +658,9 @@ class PhysicsBatcher
             }
         }
 
+        // The contact events, in the order they happened
+        this.#dispatchEvents();
+
         this.#alpha = this.#accumulator / h;
 
         // Each moving body's blended pose to its Entity
@@ -525,12 +671,20 @@ class PhysicsBatcher
         }
     }
 
-    // One step of h seconds: Box2D's island integration, for every awake body, with no contacts yet
+    // One step of h seconds, in World.step()'s order: new pairs, the pairs checked, then Box2D's island integration (no solver yet), the boxes moved, and new pairs
     #stepOnce(h)
     {
         const gx = this.#gravity.x;
         const gy = this.#gravity.y;
         const tol = this.#tolerances;
+
+        if (this.#findPairs === true)
+        {
+            this.#findNewPairs();
+            this.#findPairs = false;
+        }
+
+        this.#updatePairs();
 
         for (const b of this.#bodies)
         {
@@ -592,6 +746,301 @@ class PhysicsBatcher
             b.w = w;
             b.synchronizeTransform();
         }
+
+        // The moved bodies' boxes follow, over the whole step (Body.synchronizeFixtures())
+        for (const b of this.#bodies)
+        {
+            if (b.isAdded === true && b.type !== PhysicsBodyType.kStatic && b.awake === true)
+                this.#synchronizeShapes(b, this.#sweepStart(b), true);
+        }
+
+        this.#findNewPairs();
+    }
+
+    // *** Collision ***
+
+    // body's shapes into the broad-phase (it was just added)
+    #attachCollision(body)
+    {
+        for (const shape of body.shapes)
+            this.#createProxy(shape, body);
+
+        body.needsSync = false;
+    }
+
+    // body's pairs and boxes out (it's being removed, or its shapes rebuilt); the end events wait for the caller to finish
+    #detachCollision(body)
+    {
+        ++this.#holds;
+
+        try
+        {
+            for (const pair of body.pairs.slice())
+                this.#destroyPair(pair);
+
+            for (const shape of body.shapes)
+            {
+                if (shape.proxy !== null)
+                {
+                    this.#broadPhase.destroyProxy(shape.proxy);
+                    shape.proxy = null;
+                }
+            }
+        }
+        finally
+        {
+            --this.#holds;
+        }
+    }
+
+    #createProxy(shape, body)
+    {
+        const a = this.#aabb1;
+
+        shape.computeAABB(a, body);
+        shape.proxy = this.#broadPhase.createProxy(shape, a.minX, a.minY, a.maxX, a.maxY);
+        this.#findPairs = true;
+    }
+
+    // body's boxes around its shapes from pose xf1 to its pose now (Fixture.synchronize()); swept: xf1 is where the step started
+    #synchronizeShapes(body, xf1, swept)
+    {
+        const a1 = this.#aabb1;
+        const a2 = this.#aabb2;
+        const dx = swept ? body.p.x - xf1.p.x : 0.0;
+        const dy = swept ? body.p.y - xf1.p.y : 0.0;
+
+        for (const shape of body.shapes)
+        {
+            if (shape.proxy === null)
+                continue;
+
+            shape.computeAABB(a1, xf1);
+            shape.computeAABB(a2, body);
+            this.#broadPhase.moveProxy(shape.proxy, Math.min(a1.minX, a2.minX), Math.min(a1.minY, a2.minY),
+                                       Math.max(a2.maxX, a1.maxX), Math.max(a2.maxY, a1.maxY), dx, dy);
+        }
+    }
+
+    // Pairs for boxes that newly overlap (World.findNewContacts())
+    #findNewPairs()
+    {
+        this.#broadPhase.updatePairs(this.#onNewPair);
+    }
+
+    // A pair for shapes a and b (a's proxy the older), unless they're on one body, already paired, or can't collide (World.createContact())
+    #addPair(a, b)
+    {
+        const bodyA = a.body;
+        const bodyB = b.body;
+
+        if (bodyA === bodyB)
+            return;
+
+        const fewer = (bodyA.pairs.length < bodyB.pairs.length) ? bodyA.pairs : bodyB.pairs;
+
+        for (const pair of fewer)
+        {
+            if ((pair.shapeA === a && pair.shapeB === b) || (pair.shapeA === b && pair.shapeB === a))
+                return;
+        }
+
+        if (bodyA.type !== PhysicsBodyType.kDynamic && bodyB.type !== PhysicsBodyType.kDynamic)
+            return; // Body.shouldCollide(): one must be dynamic
+
+        if (b._shouldCollide(a) === false)
+            return; // The filters
+
+        // A polygon is A against a circle (Contact.create()'s registered order)
+        const swap = (a.getType() === PhysicsShapeType.kCircle && b.getType() === PhysicsShapeType.kPolygon);
+        const pair = swap ? new PhysicsContactPair(b, a) : new PhysicsContactPair(a, b);
+
+        this.#pairs.push(pair);
+        bodyA.pairs.push(pair);
+        bodyB.pairs.push(pair);
+    }
+
+    // Drops pair (Contact.destroy()): a touching one ends, and one with points wakes its bodies
+    #destroyPair(pair)
+    {
+        if (pair.isTouching === true)
+        {
+            pair.isTouching = false;
+            this.#queueEvent(pair, false);
+        }
+
+        if (pair.manifold.pointCount > 0 && pair.isSensor() === false)
+        {
+            pair.bodyA.setAwake(true);
+            pair.bodyB.setAwake(true);
+        }
+
+        pair.isAlive = false;
+
+        for (const body of [pair.bodyA, pair.bodyB])
+        {
+            const i = body.pairs.indexOf(pair);
+
+            if (i !== -1)
+                body.pairs.splice(i, 1);
+        }
+    }
+
+    // *** Contact Events ***
+
+    // A begin (isBegin) or end for pair, with a copy of its points as they are now
+    #queueEvent(pair, isBegin)
+    {
+        const event = (this.#eventPool.length > 0) ? this.#eventPool.pop() :
+                      { isBegin: true, shapeA: null, shapeB: null, bodyA: null, bodyB: null, manifold: new PhysicsManifold(), isSensor: false };
+
+        event.isBegin = isBegin;
+        event.shapeA = pair.shapeA;
+        event.shapeB = pair.shapeB;
+        event.bodyA = pair.bodyA;
+        event.bodyB = pair.bodyB;
+        event.isSensor = pair.isSensor();
+        event.manifold.set(pair.manifold);
+
+        if (isBegin === false)
+            event.manifold.pointCount = 0; // Parted, or removed
+
+        this.#events.push(event);
+    }
+
+    // Outside update() (and once whatever queued them is done), events go out at once
+    #dispatchIfIdle()
+    {
+        if (this.#passes === 0 && this.#holds === 0)
+            this.#dispatchEvents();
+    }
+
+    // Each queued event to both entities, A's first, in order; events queued by a handler go out in the same pass
+    #dispatchEvents()
+    {
+        if (this.#dispatching === true || this.#events.length === 0)
+            return;
+
+        this.#dispatching = true;
+        const contact = this.#contact;
+
+        try
+        {
+            while (this.#events.length > 0)
+            {
+                const batch = this.#events;
+                this.#events = [];
+
+                try
+                {
+                    for (const event of batch)
+                    {
+                        const a = event.bodyA.entity;
+                        const b = event.bodyB.entity;
+
+                        contact._set(event, true);
+
+                        if (event.isBegin === true)
+                            a._onContactBegin(b, contact);
+                        else
+                            a._onContactEnd(b, contact);
+
+                        contact._set(event, false);
+
+                        if (event.isBegin === true)
+                            b._onContactBegin(a, contact);
+                        else
+                            b._onContactEnd(a, contact);
+                    }
+                }
+                finally
+                {
+                    contact._clear();
+
+                    for (const event of batch)
+                    {
+                        event.shapeA = event.shapeB = event.bodyA = event.bodyB = null;
+                        this.#eventPool.push(event);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            this.#dispatching = false;
+        }
+    }
+
+    // Each pair checked at the bodies' poses (World.updateContacts()); dropped pairs leave the list
+    #updatePairs()
+    {
+        const pairs = this.#pairs;
+        const tol = this.#tolerances;
+        let n = 0;
+
+        for (let i = 0; i < pairs.length; ++i)
+        {
+            const pair = pairs[i];
+
+            if (pair.isAlive === false)
+                continue;
+
+            // A filter changed
+            if (pair.needsFilter === true)
+            {
+                if (pair.shapeB._shouldCollide(pair.shapeA) === false)
+                {
+                    this.#destroyPair(pair);
+                    continue;
+                }
+
+                pair.needsFilter = false;
+            }
+
+            const a = pair.bodyA;
+            const b = pair.bodyB;
+            const activeA = (a.awake === true && a.type !== PhysicsBodyType.kStatic);
+            const activeB = (b.awake === true && b.type !== PhysicsBodyType.kStatic);
+
+            if (activeA === true || activeB === true)
+            {
+                if (pair.shapeA.proxy.overlaps(pair.shapeB.proxy) === false)
+                {
+                    this.#destroyPair(pair);
+                    continue;
+                }
+
+                const wasTouching = pair.isTouching;
+
+                if (pair.update(tol) !== wasTouching)
+                {
+                    // Sensors never wake bodies
+                    if (pair.isSensor() === false)
+                    {
+                        a.setAwake(true);
+                        b.setAwake(true);
+                    }
+
+                    this.#queueEvent(pair, pair.isTouching);
+                }
+            }
+
+            pairs[n++] = pair;
+        }
+
+        pairs.length = n;
+    }
+
+    // body's pose where its last step started (Sweep.getTransform(xf, 0)), into the scratch pose, which is returned
+    #sweepStart(body)
+    {
+        const xf = this.#xf0;
+        const lc = body.localCenter;
+
+        xf.qs = Math.sin(body.a0);
+        xf.qc = Math.cos(body.a0);
+        xf.p.setXY(body.c0.x - ((xf.qc * lc.x) - (xf.qs * lc.y)), body.c0.y - ((xf.qs * lc.x) + (xf.qc * lc.y)));
+            return xf;
     }
 
     #applyPending()
@@ -611,6 +1060,7 @@ class PhysicsBatcher
                 {
                     this.#bodies.push(body);
                     body.isAdded = true;
+                    this.#attachCollision(body);
                 }
             }
             else
@@ -628,6 +1078,142 @@ class PhysicsBatcher
         body.isAdded = false;
         body.batcher = null;
         body.entity._onBatcherUnloaded(body);
+    }
+
+    // *** Debug Drawing ***
+
+    // Every body's shapes, at their Entities' drawn transforms
+    #submitShapes(batcher, layer)
+    {
+        const touching = this.#debugTouching;
+        let count = 0;
+
+        touching.clear();
+
+        for (const pair of this.#pairs)
+        {
+            if (pair.isAlive === true && pair.isTouching === true)
+            {
+                touching.add(pair.shapeA);
+                touching.add(pair.shapeB);
+            }
+        }
+
+        for (const body of this.#bodies)
+        {
+            if (body.isAdded === false)
+                continue;
+
+            const bodyColor = (body.isStatic() === true) ? PhysicsBatcher.kStaticColor :
+                              (body.awake === false) ? PhysicsBatcher.kSleepingColor :
+                              (body.isKinematic() === true) ? PhysicsBatcher.kKinematicColor : PhysicsBatcher.kDynamicColor;
+            const t = body.entity.getWorldTransform();
+            const x = t.getX(), y = t.getY();
+            const s = Math.sin(t.getRotation()), c = Math.cos(t.getRotation());
+            const toX = (px, py) => x + (c * px) - (s * py);
+            const toY = (px, py) => y + (s * px) + (c * py);
+
+            for (const shape of body.shapes)
+            {
+                const color = (touching.has(shape) === true) ? PhysicsBatcher.kTouchingColor :
+                              (shape.isSensor() === true) ? PhysicsBatcher.kSensorColor : bodyColor;
+
+                if (shape instanceof PhysicsPolygon)
+                {
+                    const v = shape.vertices;
+
+                    for (let i = 0; i < shape.count; ++i)
+                    {
+                        const a = v[i], b = v[(i + 1) % shape.count];
+                        this.#submitLine(batcher, toX(a.x, a.y), toY(a.x, a.y), toX(b.x, b.y), toY(b.x, b.y), layer, color);
+                    }
+
+                    count += shape.count;
+                }
+                else if (shape instanceof PhysicsCircle)
+                {
+                    const n = PhysicsDefines.kCircleDebugSegments;
+                    const cx = shape.center.x, cy = shape.center.y, r = shape.radius;
+
+                    for (let i = 0; i < n; ++i)
+                    {
+                        const a0 = (i / n) * MathDefines.kTwoPi;
+                        const a1 = ((i + 1) / n) * MathDefines.kTwoPi;
+                        const ax = cx + (r * Math.cos(a0)), ay = cy + (r * Math.sin(a0));
+                        const bx = cx + (r * Math.cos(a1)), by = cy + (r * Math.sin(a1));
+                        this.#submitLine(batcher, toX(ax, ay), toY(ax, ay), toX(bx, by), toY(bx, by), layer, color);
+                    }
+
+                    this.#submitLine(batcher, toX(cx, cy), toY(cx, cy), toX(cx + r, cy), toY(cx + r, cy), layer, color);
+                    count += n + 1;
+                }
+            }
+        }
+
+        return count;
+    }
+
+    // Each touching pair's points, placed by the Entities' drawn transforms (so they sit on the drawn shapes)
+    #submitContacts(batcher, layer)
+    {
+        const world = this.#debugWorld;
+        const xfA = this.#debugXfA;
+        const xfB = this.#debugXfB;
+        const dot = PhysicsBatcher.#kDotSize;
+        const length = PhysicsBatcher.#kNormalLength;
+        const color = PhysicsBatcher.kContactColor;
+        let count = 0;
+
+        for (const pair of this.#pairs)
+        {
+            if (pair.isAlive === false || pair.isTouching === false || pair.manifold.pointCount === 0)
+                continue;
+
+            PhysicsBatcher.#drawnPose(pair.bodyA, xfA);
+            PhysicsBatcher.#drawnPose(pair.bodyB, xfB);
+            pair.manifold.getWorldManifold(world, xfA, pair.shapeA.radius, xfB, pair.shapeB.radius);
+
+            for (let i = 0; i < world.pointCount; ++i)
+            {
+                const p = world.points[i];
+                this.#submitLine(batcher, p.x, p.y, p.x, p.y, layer, color, dot);
+                this.#submitLine(batcher, p.x, p.y, p.x + (world.normal.x * length), p.y + (world.normal.y * length), layer, color);
+                count += 2;
+            }
+        }
+
+        return count;
+    }
+
+    // The broad-phase's fat boxes
+    #submitBoxes(batcher, layer)
+    {
+        const color = PhysicsBatcher.kBoxColor;
+        let count = 0;
+
+        for (const p of this.#broadPhase.getProxies())
+        {
+            if (p.shape === null)
+                continue;
+
+            this.#submitLine(batcher, p.minX, p.minY, p.maxX, p.minY, layer, color);
+            this.#submitLine(batcher, p.maxX, p.minY, p.maxX, p.maxY, layer, color);
+            this.#submitLine(batcher, p.maxX, p.maxY, p.minX, p.maxY, layer, color);
+            this.#submitLine(batcher, p.minX, p.maxY, p.minX, p.minY, layer, color);
+            count += 4;
+        }
+
+        return count;
+    }
+
+    // body's Entity's drawn (blended) world pose, into xf ({ p, qs, qc })
+    static #drawnPose(body, xf)
+    {
+        const t = body.entity.getWorldTransform();
+
+        xf.p.setXY(t.getX(), t.getY());
+        xf.qs = Math.sin(t.getRotation());
+        xf.qc = Math.cos(t.getRotation());
     }
 
     #buildDebugLine()
@@ -649,13 +1235,13 @@ class PhysicsBatcher
         return true;
     }
 
-    // The line model stretched from (x1, y1) to (x2, y2)
-    #submitLine(batcher, x1, y1, x2, y2, layer, color)
+    // The line model stretched from (x1, y1) to (x2, y2), width wide (the debug line width by default); the same two points make a square dot
+    #submitLine(batcher, x1, y1, x2, y2, layer, color, width = this.#debugLineWidth)
     {
         const dx = x2 - x1;
         const dy = y2 - y1;
         const length = Math.sqrt((dx * dx) + (dy * dy));
-        const w = this.#debugLineWidth;
+        const w = width;
 
         PhysicsBatcher.#kDebugAt.set((x1 + x2) * 0.5, (y1 + y2) * 0.5, length + w, w, Math.atan2(dy, dx));
         batcher.submit(this.#debugLine, PhysicsBatcher.#kDebugAt, layer, null, color);

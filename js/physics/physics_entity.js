@@ -39,6 +39,11 @@
     on the body. A PhysicsEntity under it is its own body (kinematic or
     static: a dynamic one can't have a parent).
 
+    Contacts: a subclass overrides _onContactBegin(other, contact) and
+    _onContactEnd(other, contact) to hear when its shapes start and stop
+    touching another's (see PhysicsContact). Filters and sensors are each
+    shape's (see PhysicsShape.setOptions()).
+
     Points, velocities and forces are in world design units: (x, y) numbers,
     as Entity.setPosition() takes. Moves take effect for the body at once;
     getBodyPosition() / getBodyAngle() are where the simulation has it, which
@@ -214,9 +219,11 @@ class PhysicsEntity extends Entity
                 return false;
         }
 
+        body.batcher?._removeShape(shape);
         body.shapes.splice(i, 1);
         shape.body = null;
         body.resetMassData();
+        body.batcher?._dispatchEvents(); // Its contacts' ends
             return true;
     }
 
@@ -412,6 +419,20 @@ class PhysicsEntity extends Entity
 
     isAwake() { return (this.#body !== null && this.#body.awake === true); }
 
+    // *** Contact Handlers (for subclasses to override) ***
+
+    /*
+        One of this body's shapes started touching other's (another PhysicsEntity).
+        contact (a PhysicsContact) is turned to this entity: getMyShape(), and the
+        normal points from it to other. It's reused: valid only during the call.
+        Called after the update's steps; anything added or removed here waits
+        until the update ends (see PhysicsBatcher).
+    */
+    _onContactBegin(other, contact) { }
+
+    // One of this body's shapes stopped touching other's, or one of them was removed (see _onContactBegin())
+    _onContactEnd(other, contact) { }
+
     // *** Entity Overrides ***
 
     // A dynamic body can't have a parent (it's always a root)
@@ -495,8 +516,12 @@ class PhysicsEntity extends Entity
             return;
 
         for (const shape of body.shapes)
+        {
             shape.body = null;
+            shape.proxy = null;
+        }
 
+        body.pairs.length = 0;
         this.#body = null;
     }
 
@@ -581,6 +606,7 @@ class PhysicsEntity extends Entity
         shape.body = b;
         b.shapes.push(shape);
         b.resetMassData();
+        b.batcher._addShape(shape);
             return shape;
     }
 

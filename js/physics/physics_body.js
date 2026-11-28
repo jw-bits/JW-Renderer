@@ -71,6 +71,8 @@ class PhysicsBody
         this.ownVY = 0.0;
         this.ownW = 0.0;
         this.isAdded = false;          // In the batcher's list (adding waits during a pass)
+        this.pairs = [];               // PhysicsContactPairs it's in (the batcher's)
+        this.needsSync = false;        // Placed by setPose() since its shapes' broad-phase boxes were last moved
 
         this.setPose(x, y, angle);
     }
@@ -96,6 +98,7 @@ class PhysicsBody
         this.prevX = x;
         this.prevY = y;
         this.prevA = this.a;
+        this.needsSync = true;
     }
 
     // The origin from the center of mass and angle (Sweep.getTransform() at the step's end)
@@ -213,6 +216,7 @@ class PhysicsBody
         this.builtScaleX = sx;
         this.builtScaleY = sy;
         this.resetMassData();
+        this.batcher._onShapesRebuilt(this);
             return ok;
     }
 
