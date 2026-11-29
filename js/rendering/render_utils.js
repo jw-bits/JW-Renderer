@@ -720,8 +720,6 @@ class ClipSpace
     static #uploadedSurface = new Vector4(); // The surface design area it was uploaded for
     static #isUploaded = false;
 
-    static #kIdentity = [1, 0, 0, 0, 1, 0, 0, 0, 1];
-
     // Scratch, one per use so they never overwrite each other
     static #kViewport = new Vector4();
     static #kSurface = new Vector4();
@@ -766,7 +764,7 @@ class ClipSpace
 
         // World to screen design units (the camera's, or the same units with none), then on to the surface's clip space
         let d = ClipSpace.#frameData;
-        const m = (camera !== null) ? camera.getWorldToScreen().m : ClipSpace.#kIdentity;
+        const m = (camera !== null) ? camera.getWorldToScreen().m : Matrix3.kIdentity.m;
 
         ClipSpace.#writeMatrix(d, m, s);
         d[12] = s.z;

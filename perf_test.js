@@ -2,20 +2,22 @@
 
 /*
     Performance Test - One of every Model2D type (Rect2D, RoundedRect2D,
-    NinePatch2D, Sprite, Text2D, TextGlyphs2D), a Particles2D, every text
+    NinePatch2D, Sprite, Text2D, and TextGlyphs2D through the text effects), a
+    grid of rects showing each Alignment turning about its anchor, a Particles2D, every text
     effect (Wave, Fade, Ease, Scroll), two lit Rect2Ds, two Toggles, two
     CheckBoxes, three Buttons (tap them; see InputManager), a Camera2D
     view of a small world, and render targets: a minimap of that world, a
     CachedLayer, and bloom, blur and screen (CRT) effects each on their own
     slot, an Entity hierarchy (a sun, planets and moons, each carried by its
-    parent), with a small metrics window.
+    parent), render targets nested 3 deep (each borrowed from RenderTargetPool),
+    with a small metrics window.
 
-    Spine (page 4, a page of its own): eight of the Spine sample skeletons
+    Spine (page 4, a page of its own): seven of the Spine sample skeletons
     (tools/Spine/demos/assets), each loaded with SpineSkeletonData.load(),
     animated with SpineAnimation.apply() and drawn by a Skeleton2D (its
     images), with SpineSkeletonDebug lines over them: bones in red, paths,
     bounding boxes and clipping polygons in green (see js/spine). The tank
-    shows multiply blending (its shadow), the owl and spineboy additive.
+    shows multiply blending (its shadow), the owl and the stress test's spineboys additive.
     Each skeleton has its own Camera2D and RenderBatcher (drawn from the main one):
     the camera's viewport is its slot, which also clips it, and its position
     and zoom fit the whole animation. The tank's camera follows tankRoot, as
@@ -23,12 +25,23 @@
     shows and hides the debug lines while page 4 is shown (the HUD's Bones
     line says so there).
 
-    Spine stress (page 5): 40 spineboys running in a grid 4 views wide,
-    with a camera panning across and back. Its batcher culls the ones out
-    of view (RenderBatcher.setLayerCulled(), by a box fitted over the run with
-    Skeleton2D.setCullBounds()); its label shows how many were drawn and
-    culled and the ms its batcher's render() took. C turns culling on and
-    off while page 5 is shown, to compare (the HUD's Culled line says so).
+    Spine stress (page 4, in spineboy's slot): 40 spineboys running in a grid
+    4 views wide, with a camera panning across and back. Its batcher culls the
+    ones out of view (RenderBatcher.setLayerCulled(), by a box fitted over the
+    run with Skeleton2D.setCullBounds()); its label shows how many were drawn
+    and culled and the ms its batcher's render() took. C turns culling on and
+    off while page 4 is shown, to compare (the HUD's Culled line says so).
+
+    Physics (page 5, a page of its own): one PhysicsBatcher (js/physics),
+    stepped only while page 5 is shown, with each test walled into its slot: a
+    55-box pyramid knocked down by a thrown ball and rebuilt, one
+    rayCastClosest() ray sweeping 90 degrees over a static box, a box moving
+    up and down and a bouncing ball, an
+    overlapArea() box sweeping a sleeping pile and lighting what it touches, a
+    kinematic drum tumbling boxes and balls, and a row of dominoes pushed over
+    and stood up again. The HUD's Physics and Step lines show the bodies, the
+    awake ones, the contacts and the ms PhysicsBatcher.update() took; H shows
+    and hides the debug lines there.
 
     Render targets (render_target.js, post_effects.js): pages change with a
     ScreenTransition (a wipe, circle, dissolve, fade or wipe up, in turn)
@@ -59,7 +72,7 @@
         Objects        Models drawn: each Model2D.draw(), each Skeleton2D drawn (alone or merged; culled ones not),
                        plus each instance of the batcher's instanced draws (Rect2D, Text2D, Sprite);
                        a Particles2D counts once, not once per particle
-        Overdraw       The share of the view drawn 2 or more times; 0 while off or not yet sampled (O)
+        Overdraw       The share of the view drawn 2 or more times ("off" while off; 0 until first sampled) (O)
         Draw Calls     GL draw calls (post effect passes included)
         State Changes  GL state calls RenderState sent (blend mode and scissor); the ones it
                        skipped because nothing changed aren't counted
@@ -72,7 +85,9 @@
         Bones          The bones of the Skeleton2Ds drawn (culled ones not); B toggles the
                        debug lines on the Spine page
         Culled         Models the batchers culled (RenderBatcher.setLayerCulled()); shown once the page
-                       has set a layer's culling. C toggles it on the stress page.
+                       has set a layer's culling. C toggles it on the Spine page.
+        Physics        The physics page's bodies, awake bodies and touching contacts
+        Step           PhysicsBatcher.update()'s ms, averaged between refreshes; H toggles the debug lines
     The HUD has as many lines as the page shown needs.
 
     The counts come from wrapping, from here, the GL context's draw calls,
@@ -154,6 +169,14 @@ const SUN_COLOR = new Vector3(0.55, 0.65, 1.0);
 const SUN_INTENSITY = 0.35;
 const AMBIENT_COLOR = new Vector3(0.18, 0.18, 0.18);
 
+// Alignment: one rect per Alignment in a 3 x 3 grid, each turning and pulsing about its anchor (a dot)
+const ALIGN_RECT = new Vector2(38, 16);   // Each rect, design units
+const ALIGN_GAP = new Vector2(190, 100);  // Between the grid's anchors, center to center
+const ALIGN_SPIN = 0.7;                   // Radians per second
+const ALIGN_PULSE = 0.3;                  // The scale swings this far either side of 1...
+const ALIGN_PULSE_SPEED = 1.3;            // ...at this many radians per second
+const ALIGN_DOT = 8;
+
 const TOGGLE_SIZE = new Vector2(160, 70); // Each Toggle, design units
 const TOGGLE_GAP = 50;                    // The two Toggles sit this far above and below their slot's center
 
@@ -198,6 +221,14 @@ const HIERARCHY_ROCK = 0.2;               // The root turns this many radians ei
 const HIERARCHY_ROCK_TIME = 6.3;          // ...taking this many seconds each way
 const HIERARCHY_BREATHE = 0.84;           // The root's scale swings between this and 1...
 const HIERARCHY_BREATHE_TIME = 2.9;       // ...taking this many seconds each way
+// Nested render targets: each level borrowed from RenderTargetPool, outer to inner. A pool target's design area is its
+// pixel size, so each level draws in its own 0 - width, 0 - height units.
+const NESTED_SIZES = [new Vector2(560, 250), new Vector2(360, 160), new Vector2(200, 90)];
+const NESTED_CLEARS = [new Vector4(0.14, 0.20, 0.34, 1.0),   // Each level's clear color (opaque, so premultiplied is the same)
+                       new Vector4(0.34, 0.16, 0.28, 1.0),
+                       new Vector4(0.16, 0.32, 0.20, 1.0)];
+const NESTED_TILT = 0.12;                 // Each inner level swings this many radians either side of 0...
+const NESTED_TILT_SPEED = 0.9;            // ...at this many radians per second (times its depth)
 // Spine (page 4): each sample skeleton drawn by a Skeleton2D, with its bones (and paths, clipping) as SpineSkeletonDebug lines over it, animated.
 // follow: a bone its camera follows across (the tank drives about 4,100 units; its ground tiles and rock scroll past).
 // fitSkip: attachments left out when fitting the animation into the slot (the tank's ground and rock).
@@ -205,10 +236,10 @@ const HIERARCHY_BREATHE_TIME = 2.9;       // ...taking this many seconds each wa
 //           A step is a name, or { name, wait }: its last pose is held wait seconds before the next starts.
 const SPINE_ASSETS = "./tools/Spine/demos/assets/";
 const SPINE_JSON = SPINE_ASSETS + "demos.json";   // Holds every sample skeleton, by name
-const SPINE_ITEMS = [{ name: "dragon", atlas: "atlas1", animation: "flying", tests: "regions only" },
+const SPINE_ITEMS = [{ name: "spineboy", atlas: "atlas1", animation: "run", tests: "IK, transform, clipping" }, // Spine stress's slot (see buildScene())
                      { name: "raptor", atlas: "atlas1", animation: "walk", tests: "IK, weighted meshes",
                        sequence: ["walk", "walk", "jump", "roar", { name: "gun-grab", wait: 1.0 }, "gun-holster"] },
-                     { name: "spineboy", atlas: "atlas1", animation: "run", tests: "IK, transform, clipping" },
+                     { name: "dragon", atlas: "atlas1", animation: "flying", tests: "regions only" },
                      { name: "owl", atlas: "atlas2", animation: "idle", tests: "meshes, deform" },
                      { name: "tank", atlas: "atlas2", animation: "drive", tests: "145 slots, path",
                        follow: "tankRoot", fitSkip: ["tank/ground", "tank/rock"] },
@@ -220,7 +251,7 @@ const SPINE_CLIP = new Vector2(CELL_W - 16, CELL_H - 16);  // Each skeleton's ca
 const SPINE_LINE_WIDTH = 1.5;           // Screen design units, whatever the camera's zoom
 const SPINE_MIX = 0.2;                  // Seconds of crossfade between a sequence's animations
 const SPINE_ORIGIN = new Transform2D(); // Skeleton2Ds are drawn at the origin at scale 1; their cameras place them
-// Spine stress (page 5): SPINE_STRESS_COLS x SPINE_STRESS_ROWS spineboys running, spread over SPINE_STRESS_VIEWS camera views
+// Spine stress (page 4, spineboy's slot): SPINE_STRESS_COLS x SPINE_STRESS_ROWS spineboys running, spread over SPINE_STRESS_VIEWS camera views
 // across; the camera pans across and back, and its batcher culls the ones out of view (C turns culling on and off).
 const SPINE_STRESS_NAME = "spineboy";
 const SPINE_STRESS_ANIMATION = "run";
@@ -229,6 +260,45 @@ const SPINE_STRESS_ROWS = 4;
 const SPINE_STRESS_VIEWS = 4;           // The grid is this many views wide
 const SPINE_STRESS_PAN_SECONDS = 8.0;   // Each way
 const SPINE_STRESS_MARGIN = 1.1;        // Each spineboy's cell is its fitted box times this
+
+// Physics (page 5): one PhysicsBatcher (100 design units per meter) in screen design units, stepped only while
+// page 5 is shown. Each test is walled into its slot, so none reaches another's.
+const PHYSICS_AREA = new Vector2(CELL_W - 40, CELL_H - 90); // Inside each test's walls, centered in its slot
+const PHYSICS_WALL = 10;
+const PHYSICS_LINE_WIDTH = 1.5;         // Debug lines (H shows and hides them)
+const PYRAMID_ROWS = 10;                // Rows of the box pyramid (the bottom row has this many boxes)
+const PYRAMID_BOX = 22;
+const PYRAMID_BALL = 16;                // The ball thrown at it: its radius...
+const PYRAMID_BALL_DENSITY = 6.0;       // ...density (heavy, so it knocks the pyramid over)...
+const PYRAMID_BALL_SPEED = 950;         // ...and speed, design units per second
+const PYRAMID_THROW = 2.0;              // Seconds after a rebuild the ball is thrown
+const PYRAMID_CYCLE = 8.0;              // Seconds from one rebuild to the next
+const RAY_SWEEP = MathDefines.kPi / 4.0; // The ray swings this far either side of straight right (90 degrees in all)...
+const RAY_SWEEP_SECONDS = 8.0;          // ...taking this long to go there and back
+const RAY_LENGTH = 900;                 // Longer than the slot, so the ray always ends on something
+const RAY_WIDTH = 2;
+const RAY_DOT = 8;                      // The hit point's dot
+const RAY_STATIC = new Vector2(70, 44); // The static box
+const RAY_MOVER = new Vector2(36, 90);  // The kinematic box, moving up and down...
+const RAY_MOVER_SPEED = 45;             // ...at this speed (design units per second)...
+const RAY_MOVER_RANGE = 60;             // ...turning round this far above and below the middle of its run
+const RAY_BALL = 22;                    // The bouncing ball's radius...
+const RAY_BALL_HEIGHT = 190;            // ...and how high above the floor it bounces, every time
+const SWEEP_SIZE = new Vector2(110, 220); // The overlapArea() box sweeping across the pile
+const SWEEP_SPEED = 0.8;                // Radians per second of its swing
+const SWEEP_PILE = 36;                  // Boxes and balls in the pile, dropped at the start
+const DRUM_RADIUS = 120;                // To the middle of the drum's walls
+const DRUM_SIDES = 10;
+const DRUM_WALL = 12;
+const DRUM_SPEED = 0.9;                 // Radians per second
+const DRUM_PIECES = 26;                 // Boxes and balls inside it
+const DRUM_PIECE = 20;
+const DOMINO_COUNT = 16;
+const DOMINO_SIZE = new Vector2(10, 64);
+const DOMINO_GAP = 32;                  // Center to center
+const DOMINO_PUSH_SPEED = 160;          // The first domino's top is pushed to this speed (design units per second)...
+const DOMINO_PUSH = 0.6;                // ...this many seconds after a reset
+const DOMINO_CYCLE = 7.0;               // Seconds from one reset to the next
 
 const TRANSITION_SECONDS = 0.7;
 const TRANSITION_SOFTNESS = 0.15;
@@ -241,6 +311,7 @@ const Layers = {
     kText: 2,      // Text2D, TextGlyphs2D
     kEffects: 3,   // The text effects
     kParticles: 4, // And the Spine skeletons (Skeleton2D) and their debug lines
+    kPhysicsLines: 4, // The physics debug lines: the same layer, as they're on a page of their own
     kLabels: 5,    // The item labels and the metrics window, drawn after counting stops so they aren't measured
     kHudPanel: 6,
     kHudText: 7
@@ -260,13 +331,16 @@ const Colors = {
     kButtonGreenPressed: new Vector4(0.32, 0.62, 0.18, 1.0),
     kTileLight: new Vector4(0.30, 0.34, 0.44, 1.0),
     kTileDark: new Vector4(0.20, 0.23, 0.30, 1.0),
+    kPhysicsWall: new Vector4(0.36, 0.40, 0.48, 1.0),
+    kRay: new Vector4(1.0, 0.85, 0.35, 0.9),
+    kRayHit: new Vector4(1.0, 0.30, 0.30, 1.0),
+    kSweep: new Vector4(1.0, 0.80, 0.30, 0.22),
     kParticles: [new Vector4(1.0, 0.55, 0.20, 1.0), new Vector4(1.0, 0.85, 0.35, 1.0),
                  new Vector4(0.45, 0.75, 1.0, 1.0), new Vector4(0.95, 0.40, 0.70, 1.0)]
 };
 
 // The test text: a little praise
 const TEXT_TEXT2D = "Brilliant!";
-const TEXT_GLYPHS = "Superb";
 const TEXT_WAVE = "Splendid";
 const TEXT_FADE = "Dazzling";
 const TEXT_EASE = "Marvelous";
@@ -293,6 +367,13 @@ let gSpineLines = true;
 // Spine stress's page: C turns its culling on and off while it's shown
 let gStressPage = -1;   // -1: not loaded
 let gStressCull = true;
+
+// Physics's page: the bodies step only while it's shown, and H shows and hides the debug lines there
+let gPhysics = null;    // The PhysicsBatcher, made in makePhysicsItems()
+let gPhysicsPage = -1;  // -1: none
+let gPhysicsLines = true;
+let gPhysicsRects = new Map(); // "w x h" -> a centered white Rect2D, shared by every body that size
+let gPhysicsStep = { ms: 0.0, msTotal: 0.0, frames: 0 }; // PhysicsBatcher.update()'s ms, averaged between HUD refreshes
 
 // The page transition
 let gTransition = null; // ScreenTransition
@@ -499,7 +580,7 @@ function describePlatform()
     return `${os}, ${browser}`;
 }
 
-// P pauses and resumes the page cycle, O toggles the overdraw measuring, B the Spine debug lines and C Spine stress's culling (each on its page)
+// P pauses and resumes the page cycle, O toggles the overdraw measuring, B the Spine debug lines, C Spine stress's culling and H the physics debug lines (each on its page)
 window.addEventListener("keydown", (e) => {
     if (e.repeat === true)
         return;
@@ -522,6 +603,11 @@ window.addEventListener("keydown", (e) => {
         case KeyCode.kC:
             if (gPages.current === gStressPage)
                 gStressCull = !gStressCull;
+            break;
+
+        case KeyCode.kH:
+            if (gPages.current === gPhysicsPage)
+                gPhysicsLines = !gPhysicsLines;
             break;
     }
 });
@@ -679,15 +765,10 @@ function buildScene()
                  update: () => { },
                  submit: () => gBatcher.submit(text, textAt, Layers.kText) });
 
-    // One atlas for every TextGlyphs2D
-    const atlas = new TextAtlas(font, TEXT_GLYPHS + TEXT_WAVE + TEXT_FADE + TEXT_EASE + TEXT_SCROLL, 72, "bold");
-    const glyphs = makeGlyphs(atlas, TEXT_GLYPHS);
-    let glyphsAt = new Transform2D();
+    items.push(makeAlignmentItem());
 
-    items.push({ label: "TextGlyphs2D - text from a glyph atlas",
-                 place: (x, y) => glyphsAt.setPosition(x, y),
-                 update: () => { },
-                 submit: () => gBatcher.submit(glyphs, glyphsAt, Layers.kText, null, Colors.kText) });
+    // One atlas for every TextGlyphs2D (the text effects below)
+    const atlas = new TextAtlas(font, TEXT_WAVE + TEXT_FADE + TEXT_EASE + TEXT_SCROLL, 72, "bold");
 
     // *** Text effects, each on its own TextGlyphs2D ***
 
@@ -1000,6 +1081,7 @@ function buildScene()
     // *** Entities ***
 
     items.push(makeHierarchyItem(t.circle, t.rect));
+    items.push(makeNestedTargetItem(t.rect));
 
     // *** Spine: page 4 is theirs ***
 
@@ -1014,30 +1096,38 @@ function buildScene()
 
     let firstSpine = true;
 
+    // Spine stress takes spineboy's slot (it runs spineboys, so spineboy is still loaded)
     SPINE_ITEMS.forEach((s, i) => {
         const data = gScene.spineData[i];
 
         if (data === null)
             return; // Already reported
 
-        let spineItem = makeSpineItem(s, data, spineDebug);
+        let spineItem = null;
+
+        if (s.name === SPINE_STRESS_NAME)
+        {
+            spineItem = makeSpineStressItem(data);
+            spineItem.isStress = true;
+        }
+        else
+        {
+            spineItem = makeSpineItem(s, data, spineDebug);
+            spineItem.isSpine = true;
+        }
+
         spineItem.startsPage = firstSpine; // Spine starts a page of its own
-        spineItem.isSpine = true;
         firstSpine = false;
         items.push(spineItem);
     });
 
-    // *** Spine stress: page 5 is its own ***
+    // *** Physics: page 5 is its own ***
 
-    const stressData = gScene.spineData[SPINE_ITEMS.findIndex((s) => s.name === SPINE_STRESS_NAME)] ?? null;
-
-    if (stressData !== null)
-    {
-        let stressItem = makeSpineStressItem(stressData);
-        stressItem.startsPage = true;
-        stressItem.isStress = true;
-        items.push(stressItem);
-    }
+    makePhysicsItems(t.circle).forEach((item, i) => {
+        item.startsPage = (i === 0);
+        item.isPhysics = true;
+        items.push(item);
+    });
 
     // *** Pages and labels ***
 
@@ -1068,6 +1158,7 @@ function buildScene()
     gPages.count = Math.ceil(position / ITEMS_PER_PAGE);
     gSpinePage = items.find((item) => item.isSpine === true)?.page ?? -1;
     gStressPage = items.find((item) => item.isStress === true)?.page ?? -1;
+    gPhysicsPage = items.find((item) => item.isPhysics === true)?.page ?? -1;
 
     gScene.items = items;
     gScene.lights = lights;
@@ -1081,6 +1172,64 @@ function makeGlyphs(atlas, str)
     g.setAlignment(Alignment.kMiddleCenter);
     g.setText(str);
         return g;
+}
+
+/*
+    Alignment as a test item: one rect per Alignment, in a 3 x 3 grid laid out like
+    the alignments (top-left at the top left), each anchored on a white dot. They all
+    turn and pulse their scale together; a model scales and turns about its anchor,
+    so each rect's aligned point (a corner, an edge's middle or the center) stays on
+    its dot.
+*/
+function makeAlignmentItem()
+{
+    const white = TextureManager.getWhiteTexture();
+    const rows = [[Alignment.kTopLeft, Alignment.kTopCenter, Alignment.kTopRight],
+                  [Alignment.kMiddleLeft, Alignment.kMiddleCenter, Alignment.kMiddleRight],
+                  [Alignment.kBottomLeft, Alignment.kBottomCenter, Alignment.kBottomRight]];
+    let rects = [];   // { rect, at, color }
+    let dotAt = [];
+
+    let dot = new Rect2D();
+    dot.load(white, ALIGN_DOT, ALIGN_DOT);
+    dot.setAlignment(Alignment.kMiddleCenter);
+
+    rows.forEach((row, r) => row.forEach((align, c) => {
+        let rect = new Rect2D();
+        rect.load(white, ALIGN_RECT.x, ALIGN_RECT.y);
+        rect.setAlignment(align);
+        rects.push({ rect: rect, at: new Transform2D(), row: r, col: c, color: Colors.kParticles[((r * 3) + c) % Colors.kParticles.length] });
+        dotAt.push(new Transform2D());
+    }));
+
+    return { label: "Alignment - each rect turns and scales about its anchor (dot)",
+             place: (x, y) => {
+                 for (let i = 0; i < rects.length; ++i)
+                 {
+                     const e = rects[i];
+                     const ax = x + ((e.col - 1) * ALIGN_GAP.x);
+                     const ay = y + ((1 - e.row) * ALIGN_GAP.y); // Row 0 (top) is up
+
+                     e.at.setPosition(ax, ay);
+                     dotAt[i].setPosition(ax, ay);
+                 }
+             },
+             update: (dt, time) => {
+                 const s = 1.0 + (ALIGN_PULSE * Math.sin(time * ALIGN_PULSE_SPEED));
+
+                 for (const e of rects)
+                 {
+                     e.at.setScale(s, s);
+                     e.at.setRotation(time * ALIGN_SPIN);
+                 }
+             },
+             submit: () => {
+                 for (const e of rects)
+                     gBatcher.submit(e.rect, e.at, Layers.kShapes, null, e.color);
+
+                 for (const at of dotAt)
+                     gBatcher.submit(dot, at, Layers.kText, null, Vector4.kWhite); // Over the rects
+             } };
 }
 
 // A text effect as a test item; the effect draws its TextGlyphs2D at its own position
@@ -1476,6 +1625,150 @@ function makeMinimapItem(world, camera)
 }
 
 /*
+    Render targets nested 3 deep, each borrowed from RenderTargetPool every frame and
+    given back at the end of it. The outer level is pushed, then the middle inside it,
+    then the inner: each is cleared to its own color and draws a moving bar, and the
+    level inside it (once popped) is drawn onto it as a tilting quad. The outer one is
+    then drawn on screen in a border. A wrong pop would draw a level onto the canvas
+    instead of the one around it, which shows at once.
+
+    The pool may hand back a different target after an idle spell (other pages), so
+    each level's Material is found again whenever its texture changes.
+*/
+function makeNestedTargetItem(arrowTexture)
+{
+    const white = TextureManager.getWhiteTexture();
+    const depth = NESTED_SIZES.length;
+
+    let quads = [];       // Per level: a Rect2D its size, drawn with its target's Material
+    let quadAts = [];     // Where each level is drawn: on screen (0), or in the middle of the level around it
+    let textures = [];    // The texture each level's Material was made for...
+    let materials = [];   // ...and that Material
+    let bars = [];        // Per level: a bar sliding across it
+    let barAts = [];
+    let targets = [];     // This frame's borrowed targets
+
+    for (let i = 0; i < depth; ++i)
+    {
+        const size = NESTED_SIZES[i];
+
+        let quad = new Rect2D();
+        quad.load(white, size.x, size.y);
+        quad.setAlignment(Alignment.kMiddleCenter);
+        quads.push(quad);
+
+        const around = NESTED_SIZES[Math.max(0, i - 1)]; // The outer one is placed on screen by place()
+        quadAts.push(new Transform2D(around.x / 2.0, around.y / 2.0));
+        textures.push(null);
+        materials.push(null);
+
+        let bar = new Rect2D();
+        bar.load(white, size.x * 0.12, size.y * 0.8);
+        bar.setAlignment(Alignment.kMiddleCenter);
+        bars.push(bar);
+        barAts.push(new Transform2D(0, size.y / 2.0));
+    }
+
+    // The inner level's arrow, spinning
+    let arrow = new Rect2D();
+    arrow.load(arrowTexture, NESTED_SIZES[depth - 1].y * 0.6, NESTED_SIZES[depth - 1].y * 0.6);
+    arrow.setAlignment(Alignment.kMiddleCenter);
+    let arrowAt = new Transform2D(NESTED_SIZES[depth - 1].x / 2.0, NESTED_SIZES[depth - 1].y / 2.0);
+
+    let border = new Rect2D();
+    border.load(white, NESTED_SIZES[0].x + (CAMERA_BORDER * 2), NESTED_SIZES[0].y + (CAMERA_BORDER * 2));
+    border.setAlignment(Alignment.kMiddleCenter);
+
+    // The Material showing level i's target, made again if the pool handed back a different one
+    const materialFor = (i) => {
+        const texture = targets[i].getTexture();
+
+        if (texture !== textures[i])
+        {
+            textures[i] = texture;
+            materials[i] = MaterialManager.load(Rect2D.getDefaultShader(), [texture], null, BlendMode.kPremultiplied);
+        }
+
+        return materials[i];
+    };
+
+    // Level i into its target: its bar, then the level inside it (pushed and popped within this push), drawn onto it
+    const drawLevel = (i) => {
+        if (RenderTargetStack.push(targets[i], NESTED_CLEARS[i]) === false)
+            return;
+
+        bars[i].render(barAts[i], null, Colors.kParticles[i % Colors.kParticles.length]);
+
+        if (i === depth - 1)
+            arrow.render(arrowAt, null, Colors.kGold);
+        else
+        {
+            drawLevel(i + 1);
+
+            const material = materialFor(i + 1);
+
+            if (material !== null)
+                quads[i + 1].render(quadAts[i + 1], material);
+        }
+
+        RenderTargetStack.pop();
+    };
+
+    const drawable = {
+        render: () => {
+            targets.length = 0;
+
+            for (const size of NESTED_SIZES)
+            {
+                const target = RenderTargetPool.acquire(size.x, size.y);
+
+                if (target === null)
+                {
+                    console.error("Nested targets: RenderTargetPool couldn't lend a target");
+                    break;
+                }
+
+                targets.push(target);
+            }
+
+            if (targets.length === depth)
+            {
+                drawLevel(0);
+
+                const material = materialFor(0);
+                border.render(quadAts[0], null, Colors.kLabel);
+
+                if (material !== null)
+                    quads[0].render(quadAts[0], material);
+            }
+
+            for (const target of targets)
+                RenderTargetPool.release(target);
+
+            targets.length = 0;
+        }
+    };
+
+    return { label: `RenderTarget - pooled, nested ${depth} deep`,
+             place: (x, y) => quadAts[0].setPosition(x, y),
+             update: (dt, time) => {
+                 for (let i = 0; i < depth; ++i)
+                 {
+                     const size = NESTED_SIZES[i];
+                     const swing = 0.5 + (0.5 * Math.sin(time * (1.0 + (0.4 * i))));
+
+                     barAts[i].setPosition(size.x * (0.1 + (0.8 * swing)), size.y / 2.0);
+
+                     if (i > 0)
+                         quadAts[i].setRotation(NESTED_TILT * Math.sin(time * NESTED_TILT_SPEED * i));
+                 }
+
+                 arrowAt.setRotation(-time * 1.5);
+             },
+             submit: () => gBatcher.submitDrawable(drawable, Layers.kShapes) };
+}
+
+/*
     A CachedLayer as a test item: a grid of rects drawn once into the layer, then
     shown as one instanced quad. It's given new colors (and so drawn again) every
     CACHE_REDRAW_SECONDS; the frames in between draw just the one quad.
@@ -1853,6 +2146,486 @@ function makeSpineStressItem(data)
     return item;
 }
 
+// *** Physics (page 5) ***
+
+/*
+    The physics test items, on one PhysicsBatcher (gPhysics) in screen design units.
+    Each builds its bodies in place() (when its slot is known), inside walls of its
+    own, so tests never touch. Bodies are PhysicsEntitys drawn with shared white
+    Rect2Ds (and the circle texture for balls); submit() draws them, and the debug
+    lines (H) are submitted once for all of them (see submitScene()). Their update()
+    runs, and the physics steps, only while page 5 is shown.
+*/
+function makePhysicsItems(circleTexture)
+{
+    gPhysics = new PhysicsBatcher();
+
+    if (gPhysics.load() === false)
+    {
+        console.error("Couldn't load the PhysicsBatcher; there are no physics tests");
+        gPhysics = null;
+            return [];
+    }
+
+    gPhysics.setDebugLineWidth(PHYSICS_LINE_WIDTH);
+
+    return [makePyramidItem(circleTexture), makeRaySweepItem(circleTexture), makeOverlapSweepItem(circleTexture),
+            makeDrumItem(circleTexture), makeDominoItem()];
+}
+
+// A centered white Rect2D w x h, shared (see gPhysicsRects)
+function physicsRect(w, h)
+{
+    const key = `${w} x ${h}`;
+    let rect = gPhysicsRects.get(key);
+
+    if (rect === undefined)
+    {
+        rect = new Rect2D();
+        rect.load(TextureManager.getWhiteTexture(), w, h);
+        rect.setAlignment(Alignment.kMiddleCenter);
+        gPhysicsRects.set(key, rect);
+    }
+
+    return rect;
+}
+
+// A ball's Rect2D, radius r, from the circle texture (shared like physicsRect())
+function physicsDisc(circleTexture, r)
+{
+    const key = `disc ${r}`;
+    let rect = gPhysicsRects.get(key);
+
+    if (rect === undefined)
+    {
+        rect = new Rect2D();
+        rect.load(circleTexture, r * 2, r * 2);
+        rect.setAlignment(Alignment.kMiddleCenter);
+        gPhysicsRects.set(key, rect);
+    }
+
+    return rect;
+}
+
+// A PhysicsEntity with a box body w x h at (x, y), turned angle, added to entities; null if its body couldn't be made
+function addPhysicsBox(entities, name, x, y, w, h, type, color, shapeOptions = null, bodyOptions = null, angle = 0.0)
+{
+    let e = new PhysicsEntity(name);
+    e.setModel(physicsRect(w, h));
+    e.setColor(color);
+    e.setPosition(x, y);
+    e.setRotation(angle);
+
+    if (e.addBody(gPhysics, type, bodyOptions) === false || e.addBox(w, h, shapeOptions) === null)
+        return null;
+
+    entities.push(e);
+        return e;
+}
+
+// A PhysicsEntity with a circle body of radius r at (x, y), added to entities; null if its body couldn't be made
+function addPhysicsBall(entities, name, circleTexture, x, y, r, color, shapeOptions = null, bodyOptions = null)
+{
+    let e = new PhysicsEntity(name);
+    e.setModel(physicsDisc(circleTexture, r));
+    e.setColor(color);
+    e.setPosition(x, y);
+
+    if (e.addBody(gPhysics, PhysicsBodyType.kDynamic, bodyOptions) === false || e.addCircle(r, shapeOptions) === null)
+        return null;
+
+    entities.push(e);
+        return e;
+}
+
+// Static walls round PHYSICS_AREA centered on (x, y): a floor and two sides, and a ceiling if asked
+function addPhysicsFrame(entities, name, x, y, withCeiling)
+{
+    const w = PHYSICS_AREA.x;
+    const h = PHYSICS_AREA.y;
+    const t = PHYSICS_WALL;
+    const ground = { friction: 0.6 };
+
+    addPhysicsBox(entities, name + " floor", x, y - ((h + t) / 2.0), w + (t * 2), t, PhysicsBodyType.kStatic, Colors.kPhysicsWall, ground);
+    addPhysicsBox(entities, name + " left", x - ((w + t) / 2.0), y, t, h, PhysicsBodyType.kStatic, Colors.kPhysicsWall, ground);
+    addPhysicsBox(entities, name + " right", x + ((w + t) / 2.0), y, t, h, PhysicsBodyType.kStatic, Colors.kPhysicsWall, ground);
+
+    if (withCeiling === true)
+        addPhysicsBox(entities, name + " ceiling", x, y + ((h + t) / 2.0), w + (t * 2), t, PhysicsBodyType.kStatic, Colors.kPhysicsWall, ground);
+}
+
+// Teleports a dynamic body back to (x, y, angle), still
+function resetPhysicsBody(e, x, y, angle)
+{
+    e.setPosition(x, y);
+    e.setRotation(angle);
+    e.setLinearVelocity(0.0, 0.0);
+    e.setAngularVelocity(0.0);
+}
+
+function submitPhysicsEntities(entities)
+{
+    for (const e of entities)
+        e.submit(gBatcher, Layers.kShapes);
+}
+
+/*
+    Physics: a pyramid of boxes, skins just touching, that settles and falls asleep
+    (its debug lines go grey). PYRAMID_THROW seconds after each rebuild a heavy ball
+    is thrown into it from the left; every PYRAMID_CYCLE seconds every box and the
+    ball go back where they started.
+*/
+function makePyramidItem(circleTexture)
+{
+    let entities = [];
+    let homes = [];     // { entity, x, y, angle }: where each moving body starts
+    let ball = null;
+    let timer = 0.0;
+    let isThrown = false;
+    const count = (PYRAMID_ROWS * (PYRAMID_ROWS + 1)) / 2;
+
+    return { label: `Physics - pyramid of ${count} boxes, knocked down every ${PYRAMID_CYCLE} s`,
+             place: (x, y) => {
+                 addPhysicsFrame(entities, "pyramid", x, y, false);
+
+                 const floor = y - (PHYSICS_AREA.y / 2.0);
+                 const skin = gPhysics.getTolerances().polygonRadius;
+                 const across = PYRAMID_BOX + (skin * 2.0) + 1.0;   // A little apart side to side
+                 const up = PYRAMID_BOX + (skin * 2.0) - 0.5;       // Skins just touching, top to bottom
+                 const left = x + 60 - (((PYRAMID_ROWS - 1) * across) / 2.0); // Right of middle, leaving the ball room
+
+                 for (let row = 0; row < PYRAMID_ROWS; ++row)
+                 {
+                     for (let col = 0; col < PYRAMID_ROWS - row; ++col)
+                     {
+                         const bx = left + (row * across / 2.0) + (col * across);
+                         const by = floor + skin + (PYRAMID_BOX / 2.0) + (row * up);
+                         const color = Colors.kParticles[(row + col) % Colors.kParticles.length];
+                         const box = addPhysicsBox(entities, `pyramid ${row}-${col}`, bx, by, PYRAMID_BOX, PYRAMID_BOX, PhysicsBodyType.kDynamic, color, { friction: 0.6 });
+
+                         if (box !== null)
+                             homes.push({ entity: box, x: bx, y: by, angle: 0.0 });
+                     }
+                 }
+
+                 const ballX = x - (PHYSICS_AREA.x / 2.0) + 40;
+                 const ballY = floor + skin + PYRAMID_BALL;
+                 ball = addPhysicsBall(entities, "pyramid ball", circleTexture, ballX, ballY, PYRAMID_BALL, Colors.kGold, { density: PYRAMID_BALL_DENSITY, friction: 0.4 });
+
+                 if (ball !== null)
+                     homes.push({ entity: ball, x: ballX, y: ballY, angle: 0.0 });
+             },
+             update: (dt) => {
+                 timer += dt;
+
+                 if (isThrown === false && timer >= PYRAMID_THROW && ball !== null)
+                 {
+                     ball.setLinearVelocity(PYRAMID_BALL_SPEED, PYRAMID_BALL_SPEED * 0.25);
+                     isThrown = true;
+                 }
+
+                 if (timer >= PYRAMID_CYCLE)
+                 {
+                     for (const h of homes)
+                         resetPhysicsBody(h.entity, h.x, h.y, h.angle);
+
+                     timer = 0.0;
+                     isThrown = false;
+                 }
+             },
+             submit: () => submitPhysicsEntities(entities) };
+}
+
+/*
+    Physics queries: one ray from the middle of the left wall, sweeping RAY_SWEEP
+    either side of straight right (90 degrees in all) over RAY_SWEEP_SECONDS, cast
+    every frame with rayCastClosest() and drawn to what it hit (a red dot). It finds
+    three bodies besides the walls: a static box, a kinematic box moving up and down,
+    and a ball bouncing on the floor. Box2D loses a little bounce each time, so
+    update() puts the ball's bounce speed back each time it leaves the floor, and it
+    always rises RAY_BALL_HEIGHT.
+
+    The line is a 1 x 1 Rect2D scaled to the ray, aligned kMiddleLeft on the emitter:
+    a model scales and turns about its anchor, so it grows from there.
+*/
+function makeRaySweepItem(circleTexture)
+{
+    let entities = [];
+    let emitter = new Vector2();
+    let end = new Vector2();
+    let hit = new PhysicsRayHit();
+    let angle = 0.0;
+    let mover = null;
+    let moverY = 0.0;       // The middle of the mover's run
+    let ball = null;
+    let lastBallVY = 0.0;
+    let ballRest = 0.0;     // The ball's center when it sits on the floor
+    let bounceSpeed = 0.0;  // Leaving the floor at this speed takes it RAY_BALL_HEIGHT up
+
+    let line = new Rect2D(); // 1 x 1 from its left middle (the emitter), scaled to the ray
+    line.load(TextureManager.getWhiteTexture(), 1, 1);
+    line.setAlignment(Alignment.kMiddleLeft);
+    let lineAt = new Transform2D();
+    let dotAt = new Transform2D();
+    const dot = physicsRect(RAY_DOT, RAY_DOT);
+    const emitterDot = physicsRect(RAY_DOT * 2, RAY_DOT * 2);
+
+    return { label: "rayCastClosest() - one ray sweeping 90 degrees",
+             place: (x, y) => {
+                 addPhysicsFrame(entities, "ray", x, y, true);
+                 emitter.setXY(x - (PHYSICS_AREA.x / 2.0) + 12, y);
+
+                 addPhysicsBox(entities, "ray static", x - 70, y + 60, RAY_STATIC.x, RAY_STATIC.y, PhysicsBodyType.kStatic, Colors.kParticles[0]);
+
+                 moverY = y - 20;
+                 mover = addPhysicsBox(entities, "ray mover", x + 90, moverY, RAY_MOVER.x, RAY_MOVER.y, PhysicsBodyType.kKinematic, Colors.kParticles[2]);
+                 mover?.setLinearVelocity(0.0, RAY_MOVER_SPEED);
+
+                 const floor = y - (PHYSICS_AREA.y / 2.0);
+                 const gravity = Math.abs(gPhysics.getGravity().y);
+                 ballRest = floor + RAY_BALL;
+                 bounceSpeed = Math.sqrt(2.0 * gravity * RAY_BALL_HEIGHT);
+                 ball = addPhysicsBall(entities, "ray ball", circleTexture, x + 210, ballRest + RAY_BALL_HEIGHT, RAY_BALL, Colors.kGold,
+                                       { restitution: 1.0, friction: 0.0 }, { allowSleep: false, fixedRotation: true });
+             },
+             update: (dt, time) => {
+                 angle = RAY_SWEEP * Math.sin((time * MathDefines.kTwoPi) / RAY_SWEEP_SECONDS);
+
+                 // The mover turns round at the ends of its run
+                 if (mover !== null)
+                 {
+                     const py = mover.getBodyPosition().y;
+                     const vy = mover.getLinearVelocity().y;
+
+                     if ((py > moverY + RAY_MOVER_RANGE && vy > 0.0) || (py < moverY - RAY_MOVER_RANGE && vy < 0.0))
+                         mover.setLinearVelocity(0.0, -vy);
+                 }
+
+                 // The ball: its bounce speed back as it leaves the floor (or off again if it ever comes to rest there)
+                 if (ball !== null)
+                 {
+                     const vy = ball.getLinearVelocity().y;
+                     const isOnFloor = (ball.getBodyPosition().y < ballRest + 2.0);
+
+                     if ((vy > 0.0 && lastBallVY <= 0.0) || (isOnFloor === true && Math.abs(vy) < 1.0))
+                         ball.setLinearVelocity(0.0, bounceSpeed);
+
+                     lastBallVY = ball.getLinearVelocity().y;
+                 }
+             },
+             submit: () => {
+                 submitPhysicsEntities(entities);
+
+                 // The ray against where the bodies are now, drawn from the emitter to what it hit
+                 const dx = Math.cos(angle);
+                 const dy = Math.sin(angle);
+                 end.setXY(emitter.x + (dx * RAY_LENGTH), emitter.y + (dy * RAY_LENGTH));
+
+                 const found = gPhysics.rayCastClosest(emitter, end, hit);
+                 const length = (found !== null) ? (RAY_LENGTH * hit.fraction) : RAY_LENGTH;
+
+                 lineAt.set(emitter.x, emitter.y, length, RAY_WIDTH, angle);
+                 gBatcher.submit(line, lineAt, Layers.kShapes, null, Colors.kRay);
+
+                 if (found !== null)
+                 {
+                     dotAt.setPosition(hit.point.x, hit.point.y);
+                     gBatcher.submit(dot, dotAt, Layers.kShapes, null, Colors.kRayHit);
+                 }
+
+                 dotAt.setPosition(emitter.x, emitter.y);
+                 gBatcher.submit(emitterDot, dotAt, Layers.kShapes, null, Colors.kGold);
+             } };
+}
+
+/*
+    Physics queries: a pile of boxes and balls, dropped at the start, that settles and
+    sleeps. A box sweeps across it, and every frame overlapArea() finds the shapes it
+    touches (their outlines, not just their boxes); those are drawn gold. A query
+    doesn't wake anything.
+*/
+function makeOverlapSweepItem(circleTexture)
+{
+    let entities = [];
+    let pile = new Map();      // PhysicsEntity -> its own color
+    let shapes = [];           // overlapArea()'s results, reused
+    let inside = new Set();
+    let bounds = new Bounds2D();
+    let sweepAt = new Transform2D();
+    let center = new Vector2();
+    let sweepX = 0.0;
+    const sweep = physicsRect(SWEEP_SIZE.x, SWEEP_SIZE.y);
+
+    return { label: "overlapArea() - a sweeping box lights what it touches",
+             place: (x, y) => {
+                 addPhysicsFrame(entities, "sweep", x, y, false);
+                 center.setXY(x, y);
+
+                 const floor = y - (PHYSICS_AREA.y / 2.0);
+                 const cols = 12;
+                 const spacing = (PHYSICS_AREA.x - 40) / cols;
+
+                 for (let i = 0; i < SWEEP_PILE; ++i)
+                 {
+                     const col = i % cols;
+                     const row = Math.floor(i / cols);
+                     const px = x - (PHYSICS_AREA.x / 2.0) + 20 + ((col + 0.5) * spacing) + ((row % 2) * 6);
+                     const py = floor + 30 + (row * 46);
+                     const color = Colors.kParticles[i % Colors.kParticles.length];
+                     const body = (((i + row) % 2) === 0) ? addPhysicsBox(entities, `sweep box ${i}`, px, py, 28, 28, PhysicsBodyType.kDynamic, color, { friction: 0.6 }, null, i * 0.3)
+                                                          : addPhysicsBall(entities, `sweep ball ${i}`, circleTexture, px, py, 14, color, { friction: 0.6 });
+
+                     if (body !== null)
+                         pile.set(body, color);
+                 }
+             },
+             update: (dt, time) => {
+                 sweepX = center.x + (Math.sin(time * SWEEP_SPEED) * ((PHYSICS_AREA.x - SWEEP_SIZE.x) / 2.0));
+             },
+             submit: () => {
+                 const bottom = center.y - (PHYSICS_AREA.y / 2.0);
+                 bounds.setMinMax(sweepX - (SWEEP_SIZE.x / 2.0), bottom, sweepX + (SWEEP_SIZE.x / 2.0), bottom + SWEEP_SIZE.y);
+
+                 inside.clear();
+
+                 if (gPhysics.overlapArea(bounds, shapes) !== null)
+                 {
+                     for (const shape of shapes)
+                         inside.add(shape.getEntity());
+                 }
+
+                 for (const [body, color] of pile)
+                     body.setColor((inside.has(body) === true) ? Colors.kGold : color);
+
+                 submitPhysicsEntities(entities);
+
+                 sweepAt.setPosition(sweepX, bottom + (SWEEP_SIZE.y / 2.0));
+                 gBatcher.submit(sweep, sweepAt, Layers.kShapes, null, Colors.kSweep);
+             } };
+}
+
+/*
+    Physics: a kinematic drum (one body, DRUM_SIDES box shapes round a circle, each
+    drawn by a child Entity riding on it) turning at its own angular velocity, with
+    boxes and balls tumbling inside. Everything inside is always moving, so the
+    contacts never settle; the pieces are kept awake anyway.
+*/
+function makeDrumItem(circleTexture)
+{
+    let entities = [];
+
+    return { label: `Physics - kinematic drum tumbling ${DRUM_PIECES} pieces`,
+             place: (x, y) => {
+                 let drum = new PhysicsEntity("drum");
+                 drum.setPosition(x, y);
+
+                 if (drum.addBody(gPhysics, PhysicsBodyType.kKinematic) === false)
+                     return;
+
+                 const side = 2.0 * (DRUM_RADIUS + (DRUM_WALL / 2.0)) * Math.tan(Math.PI / DRUM_SIDES); // Long enough that the corners close
+
+                 for (let i = 0; i < DRUM_SIDES; ++i)
+                 {
+                     const a = (i * MathDefines.kTwoPi) / DRUM_SIDES;
+                     const sx = Math.cos(a) * DRUM_RADIUS;
+                     const sy = Math.sin(a) * DRUM_RADIUS;
+
+                     drum.addBox(side, DRUM_WALL, { x: sx, y: sy, angle: a + MathDefines.kHalfPi, friction: 0.6 });
+
+                     let wall = new Entity(`drum wall ${i}`);
+                     wall.setModel(physicsRect(side, DRUM_WALL));
+                     wall.setColor(Colors.kPhysicsWall);
+                     wall.setPosition(sx, sy);
+                     wall.setRotation(a + MathDefines.kHalfPi);
+                     drum.addChild(wall);
+                 }
+
+                 drum.setAngularVelocity(DRUM_SPEED);
+                 entities.push(drum);
+
+                 // The pieces on a grid inside the drum, clear of its walls
+                 const reach = DRUM_RADIUS - (DRUM_WALL / 2.0) - DRUM_PIECE;
+                 const spacing = DRUM_PIECE * 1.6;
+                 let made = 0;
+
+                 for (let gy = -reach; gy <= reach && made < DRUM_PIECES; gy += spacing)
+                 {
+                     for (let gx = -reach; gx <= reach && made < DRUM_PIECES; gx += spacing)
+                     {
+                         if ((gx * gx) + (gy * gy) > (reach * reach))
+                             continue;
+
+                         const color = Colors.kParticles[made % Colors.kParticles.length];
+                         const bodyOptions = { allowSleep: false };
+
+                         if ((made % 2) === 0)
+                             addPhysicsBox(entities, `drum box ${made}`, x + gx, y + gy, DRUM_PIECE, DRUM_PIECE, PhysicsBodyType.kDynamic, color, { friction: 0.5 }, bodyOptions);
+                         else
+                             addPhysicsBall(entities, `drum ball ${made}`, circleTexture, x + gx, y + gy, DRUM_PIECE / 2.0, color, { friction: 0.5 }, bodyOptions);
+
+                         ++made;
+                     }
+                 }
+             },
+             update: () => { },
+             submit: () => submitPhysicsEntities(entities) };
+}
+
+/*
+    Physics: a row of dominoes. DOMINO_PUSH seconds after each reset the first one's
+    top is pushed right, and each knocks over the next; every DOMINO_CYCLE seconds
+    they're all stood up again where they started.
+*/
+function makeDominoItem()
+{
+    let entities = [];
+    let homes = [];  // { entity, x, y, angle }
+    let timer = 0.0;
+    let isPushed = false;
+
+    return { label: `Physics - ${DOMINO_COUNT} dominoes, pushed every ${DOMINO_CYCLE} s`,
+             place: (x, y) => {
+                 addPhysicsFrame(entities, "dominoes", x, y, false);
+
+                 const skin = gPhysics.getTolerances().polygonRadius;
+                 const floor = y - (PHYSICS_AREA.y / 2.0);
+                 const left = x - (((DOMINO_COUNT - 1) * DOMINO_GAP) / 2.0);
+                 const dy = floor + skin + (DOMINO_SIZE.y / 2.0);
+
+                 for (let i = 0; i < DOMINO_COUNT; ++i)
+                 {
+                     const dx = left + (i * DOMINO_GAP);
+                     const color = Colors.kParticles[i % Colors.kParticles.length];
+                     const domino = addPhysicsBox(entities, `domino ${i}`, dx, dy, DOMINO_SIZE.x, DOMINO_SIZE.y, PhysicsBodyType.kDynamic, color, { friction: 0.6 });
+
+                     if (domino !== null)
+                         homes.push({ entity: domino, x: dx, y: dy, angle: 0.0 });
+                 }
+             },
+             update: (dt) => {
+                 timer += dt;
+
+                 if (isPushed === false && timer >= DOMINO_PUSH && homes.length > 0)
+                 {
+                     // An impulse at the top, sized by its mass so the top moves at DOMINO_PUSH_SPEED
+                     const first = homes[0].entity;
+                     const p = first.getBodyPosition();
+                     first.applyLinearImpulse(first.getMass() * DOMINO_PUSH_SPEED, 0.0, p.x, p.y + (DOMINO_SIZE.y / 2.0));
+                     isPushed = true;
+                 }
+
+                 if (timer >= DOMINO_CYCLE)
+                 {
+                     for (const h of homes)
+                         resetPhysicsBody(h.entity, h.x, h.y, h.angle);
+
+                     timer = 0.0;
+                     isPushed = false;
+                 }
+             },
+             submit: () => submitPhysicsEntities(entities) };
+}
+
 // The page transition (see turnPage())
 function buildTransition()
 {
@@ -2006,9 +2779,23 @@ function updateScene(dt)
     if (gTransition !== null)
         gTransition.update(dt);
 
-    // Every item moves, shown or not
+    // Every item moves, shown or not, except physics's: those wait while their page isn't shown
+    const isPhysicsShown = (gPhysics !== null && gPages.current === gPhysicsPage);
+
     for (const item of s.items)
-        item.update(dt, s.time);
+    {
+        if (item.isPhysics !== true || isPhysicsShown === true)
+            item.update(dt, s.time);
+    }
+
+    // Then the physics steps (after the game logic, as docs/physics_plan.md's frame order), timed
+    if (isPhysicsShown === true)
+    {
+        const start = performance.now();
+        gPhysics.update(dt);
+        gPhysicsStep.msTotal += performance.now() - start;
+        ++gPhysicsStep.frames;
+    }
 
     s.lights.apply(); // Once per frame, before anything lit is drawn
 }
@@ -2021,6 +2808,9 @@ function submitScene()
         if (item.page === gPages.current)
             item.submit();
     }
+
+    if (gPhysics !== null && gPhysicsLines === true && gPages.current === gPhysicsPage)
+        gPhysics.submitDebug(gBatcher, Layers.kPhysicsLines);
 }
 
 function randomRange(min, max) { return min + (Math.random() * (max - min)); }
@@ -2303,7 +3093,7 @@ function updateHud(ts)
         ["Vertices:", formatCount(l.vertices)],
         ["Materials:", String(l.materials)],
         ["Objects:", formatCount(l.objects)],
-        ["Overdraw:", `(${share.toFixed(1)}% of view)   Toggle: O`],
+        ["Overdraw:", ((gStats.isOverdrawOn === true) ? `(${share.toFixed(1)}% of view)` : "off") + "   Toggle: O"],
         ["Draw Calls:", String(l.drawCalls)],
         ["State Changes:", String(l.stateChanges)],
         ["Binds:", `Sent (${l.bindsSent}) Skipped (${l.bindsSkipped})`]
@@ -2317,6 +3107,19 @@ function updateHud(ts)
 
     if (gStats.pageUsesCulling === true)
         lines.push(["Culled:", formatCount(l.culled) + ((p.current === gStressPage) ? "   Toggle: C" : "")]);
+
+    if (gPhysics !== null && p.current === gPhysicsPage)
+    {
+        const step = gPhysicsStep;
+
+        if (step.frames > 0)
+            step.ms = step.msTotal / step.frames;
+
+        step.msTotal = 0.0;
+        step.frames = 0;
+        lines.push(["Physics:", `Bodies (${gPhysics.getBodyCount()}) Awake (${gPhysics.getAwakeCount()}) Contacts (${gPhysics.getContactCount()})`]);
+        lines.push(["Step:", `${step.ms.toFixed(2)} ms   Lines: H`]);
+    }
 
     // Labels padded to one width; the font is monospaced, so the values line up
     const width = Math.max(...lines.map(([label]) => label.length)) + 1;

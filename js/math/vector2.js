@@ -1,5 +1,10 @@
 class Vector2
 {
+    // Shared, read-only constants: frozen, and the class property can't be reassigned.
+    // To get a vector you can change, call the matching static method (e.g. Vector2.zero()).
+    static kZero = Object.freeze(new Vector2());
+    static kOne = Object.freeze(new Vector2(1.0, 1.0));
+
     constructor(_x = 0.0, _y = 0.0)
     {
         this.x = _x;
@@ -84,16 +89,8 @@ class Vector2
         out.y = a.y + ((b.y - a.y) * t);
             return out;
     }
-
-    // *** Static Vars ***
-
-    // Shared, read-only constants: frozen, and the class property can't be reassigned.
-    // To get a vector you can change, call the matching static method (e.g. Vector2.zero()).
-    static kZero = Object.freeze(new Vector2());
-    static kOne = Object.freeze(new Vector2(1.0, 1.0));
-
-    // *** Static Methods: new, changeable copies of the constants ***
-
+    
+    // New, changeable copies of the constants
     static zero() { return new Vector2(); }
     static one() { return new Vector2(1.0, 1.0); }
 

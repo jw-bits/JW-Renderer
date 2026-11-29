@@ -8,6 +8,16 @@
 */
 class Matrix4
 {
+    // Shared read-only identity (the matrix and its .m are frozen). Use new Matrix4() for one to change.
+    static kIdentity = null;
+
+    static
+    {
+        const mat = new Matrix4();
+        Object.freeze(mat.m);
+        Matrix4.kIdentity = Object.freeze(mat);
+    }
+
     constructor(mat)
     {
         this.m = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];

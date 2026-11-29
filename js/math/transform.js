@@ -3,8 +3,8 @@
 
     Rotation matches the 2D shaders: y runs up and a positive angle turns
     counter-clockwise (right-hand rule about +Z, toward the viewer). A
-    Model2D drawn at a transform rotates and scales about its center, but
-    the transform's position is its anchor (see Model2D.setAlignment()).
+    Model2D drawn at a transform rotates and scales about its anchor, the
+    transform's position (see Model2D.setAlignment()).
 
     A point is scaled, then sheared, then rotated, then moved:
         X  = x * scaleX                 Y = y * scaleY

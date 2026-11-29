@@ -47,12 +47,13 @@
     Alignment: the transform's position is the model's anchor, and
     setAlignment() says which part of the model sits on it (bottom-left by
     default). The model keeps its alignment when its size changes, e.g.
-    centered text stays centered. The model scales and rotates about its
-    center, wherever the anchor is. The step from the anchor to the corner
-    isn't turned, so under a turning parent (see Entity) only the anchor is
-    carried round: center the model (Alignment.kMiddleCenter) for it to be
-    carried round by its middle. getDrawTransform() gives what it's drawn
-    with: the transform with its position moved to the bottom-left corner.
+    centered text stays centered. The anchor is also the pivot: the model
+    scales and rotates about it, so the aligned point stays put (a kMiddleLeft
+    line scaled to a length grows from its left end; a kBottomLeft rect turns
+    about its corner), and under a turning parent (see Entity) it's carried
+    round whole. getDrawTransform() gives what it's drawn with: the transform
+    with its position moved to the rect's bottom-left corner, placed so that
+    the shaders' scale and turn about the rect's center come out about the anchor.
 
     Raster scale: a model that draws into a texture at screen resolution can
     call listenForRasterScale(true) and override onRasterScaleChanged(newScale)
@@ -125,16 +126,42 @@ class Model2D
 
     /*
         What it's drawn with at transform (the anchor), written into out (a Transform2D)
-        and returned: transform's scale and rotation, and its position moved by the
-        alignment to the bottom-left corner (see draw()).
+        and returned: transform's scale and rotation, and its position moved to where
+        the rect's bottom-left corner sits before the shaders scale and turn it about
+        its center (see draw()).
+
+        The anchor is the pivot: the step from the anchor to the rect's center is
+        scaled and turned with the model, so the aligned point stays on the anchor
+        (a kMiddleLeft rect grows to the right and turns about its left middle).
+        Then it steps back half the size, to the corner the shaders expect.
     */
     getDrawTransform(transform, out)
     {
-        return out.copy(transform).setPosition(transform.getX() + Alignment.offsetX(this.#align, this.#width),
-                                               transform.getY() + Alignment.offsetY(this.#align, this.#height));
+        const hw = this.#width / 2.0;
+        const hh = this.#height / 2.0;
+        const ox = Alignment.offsetX(this.#align, this.#width);   // Anchor to bottom-left corner, unscaled
+        const oy = Alignment.offsetY(this.#align, this.#height);
+        const sx = transform.getScaleX();
+        const sy = transform.getScaleY();
+        const r = transform.getRotation();
+
+        out.copy(transform);
+
+        // Not scaled or turned, or centered (the center is the anchor): the corner is a plain step away
+        if ((sx === 1.0 && sy === 1.0 && r === 0.0) || (ox === -hw && oy === -hh))
+            return out.setPosition(transform.getX() + ox, transform.getY() + oy);
+
+        // The anchor to the center, scaled then turned
+        const cx = (ox + hw) * sx;
+        const cy = (oy + hh) * sy;
+        const s = (r === 0.0) ? 0.0 : Math.sin(r);
+        const c = (r === 0.0) ? 1.0 : Math.cos(r);
+
+        return out.setPosition(transform.getX() + (cx * c) - (cy * s) - hw,
+                               transform.getY() + (cx * s) + (cy * c) - hh);
     }
 
-    // The bottom-left corner it's drawn at with transform, written into out and returned
+    // Where the rect's bottom-left corner is placed with transform, before it's scaled and turned about its center (see getDrawTransform()), written into out and returned
     getCorner(transform, out = new Vector2())
     {
         const t = this.getDrawTransform(transform, Model2D.#kDrawTransform);
@@ -182,7 +209,7 @@ class Model2D
     /*
         The axis-aligned box around the model as drawn at transform (the anchor), in
         world design units, written into out (a Bounds2D) and returned. Like draw(),
-        it scales and turns about the rect's center and ignores the transform's shear
+        it scales and turns about the anchor (see getDrawTransform()) and ignores the transform's shear
         (the 2D shaders don't draw it yet, see Transform2D).
     */
     getWorldBounds(transform, out = new Bounds2D())

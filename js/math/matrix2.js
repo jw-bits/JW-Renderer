@@ -19,6 +19,9 @@
 */
 class Matrix2
 {
+    // Shared read-only identity (the matrix and its .m are frozen). Use new Matrix2() for one to change.
+    static kIdentity = null;
+
     constructor(mat)
     {
         this.m = [0, 1, 2, 3];
@@ -160,5 +163,12 @@ class Matrix2
 
         mat.set(v0.x, v0.y,
                 v1.x, v1.y);
+    }
+
+    static
+    {
+        const mat = new Matrix2();
+        Object.freeze(mat.m);
+        Matrix2.kIdentity = Object.freeze(mat);
     }
 }

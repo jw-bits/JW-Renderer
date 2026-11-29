@@ -9,7 +9,10 @@
 	[ 6 7 8 ]
 */
 class Matrix3
-{		
+{
+    // Shared read-only identity (the matrix and its .m are frozen). Use new Matrix3() for one to change.
+    static kIdentity = null;
+
     constructor(mat)
     {
         this.m = [0, 1, 2, 3, 4, 5, 6, 7, 8];     
@@ -237,5 +240,12 @@ class Matrix3
         mat.set(v0.x, v0.y, v0.z,
                 v1.x, v1.y, v1.z,
                 v2.x, v2.y, v2.z);
-    } 
+    }
+    
+    static
+    {
+        const mat = new Matrix3();
+        Object.freeze(mat.m);
+        Matrix3.kIdentity = Object.freeze(mat);
+    }
 }
