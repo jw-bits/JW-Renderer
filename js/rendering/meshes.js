@@ -152,7 +152,7 @@ class StaticMesh
 /*
     InstancedQuadMesh - One quad drawn many times in a single call, with
     per-instance values read from an interleaved float buffer. Used by
-    Batcher (Rect2Ds, Sprites) and Particles2D.
+    RenderBatcher (Rect2Ds, Sprites) and Particles2D.
 
     The quad's 4 corners (x, y pairs, counter-clockwise from the bottom-left)
     go to RenderAttributes' position location. Each instance attribute is
@@ -170,7 +170,7 @@ class StaticMesh
 
     Several draws can share one upload: render(count, firstInstance) draws
     instances firstInstance up, so a buffer filled once with every group's
-    values (Batcher does) is drawn a group at a time. WebGL 2 has no base
+    values (RenderBatcher does) is drawn a group at a time. WebGL 2 has no base
     instance, so a new firstInstance re-points the instance attributes (a few
     calls on the VAO, no data sent).
 */

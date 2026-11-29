@@ -278,7 +278,7 @@ class CheckBox
     }
 
     /*
-        Queues it on a Batcher: the outline and box on layer, and the
+        Queues it on a RenderBatcher: the outline and box on layer, and the
         check (while checked) on checkLayer, one above by default, so it's
         always drawn over the box. Returns false if not loaded.
     */

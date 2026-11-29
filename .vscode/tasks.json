@@ -1,6 +1,7 @@
 {
     // Roll-up js: joins js/ into dist/jw-renderer.js and dist/jw-renderer.min.js (see build/rollup.js).
     // Runs on the Node built into VS Code (${execPath} with ELECTRON_RUN_AS_NODE), so nothing else is needed.
+    // Minifies with tools/esbuild/esbuild.exe when it's there, otherwise with rollup.js's built-in minifier.
     // Terminal > Run Build Task (Ctrl+Shift+B).
     "version": "2.0.0",
     "tasks": [

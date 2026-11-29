@@ -4,7 +4,8 @@
     WGLV (WebGL View) - The WebGL2 context and fitting the view to the
     device: the app's fixed design resolution, letter-boxing it into the
     canvas at the device's physical resolution, clearing, and converting
-    input positions. Cameras and clipping are ClipSpace's (render_utils.js).
+    input positions. Cameras are ClipSpace's and clip rects ClipRectStack's
+    (render_utils.js).
 
     Everything is drawn in design units: (0, 0) is the bottom-left of the
     design area and (getWidth(), getHeight()) is the top-right, whatever the
@@ -53,7 +54,7 @@
     Lost context: the browser can take the GL context away (often on phones,
     under memory pressure or in a background tab) and give a new, empty one
     back later. WGLV asks for it back and calls onContextLost() and
-    onContextRestored(). Every GL object is gone on restore; RenderTargets
+    onContextRestored(). Every GL object is gone on restore; RenderTargetStack
     (render_target.js) make theirs again, and RenderState forgets what it
     set. Shaders, textures and meshes aren't rebuilt yet; an app that must
     survive a lost context reloads them in its own onContextRestored().

@@ -72,7 +72,7 @@ class SpriteSequence
     Speed scales time (2 is double speed, 0 freezes it). The event callback hears when
     a one-shot sequence completes or a looping one starts another cycle.
 
-    Drawing: render() uses Sprite's own shader. Sprites also batch: Batcher
+    Drawing: render() uses Sprite's own shader. Sprites also batch: RenderBatcher
     draws them with its instanced shader, grouped by texture, so Sprites and Rect2Ds
     drawing the same atlas share one draw call. submit() captures the current frame.
 
@@ -452,7 +452,7 @@ class Sprite extends Model2D
             return (sub !== null) ? sub.mapUVRect(this.#uvRect, this.#atlasUVRect) : this.#uvRect;
     }
 
-    // Uploads the frame's UV rect (the captured one from Batcher, or this sprite's own), then draws
+    // Uploads the frame's UV rect (the captured one from RenderBatcher, or this sprite's own), then draws
     draw(transform, color, uvRect = null, material = this.getMaterial())
     {
         if (this.isLoaded() === false)

@@ -607,42 +607,106 @@ class RenderState
 }
 
 /*
-    ClipSpace - How design units reach the GL's clip space, and what is clipped.
+    RenderStack - A stack shared by the renderer's push / pop classes
+    (ClipRectStack, RenderTargetStack): pushes and pops, the top, a copy to
+    put back later, and the end-of-frame report of anything left pushed. The
+    classes using it do their own checks and GL work; it only keeps the items
+    and names its owner in its messages.
+
+        static #stack = new RenderStack("ClipRectStack", "clip rect");
+
+        ClipRectStack.#stack.push(rect);
+        const top = ClipRectStack.#stack.getTop();     // null when empty
+        ClipRectStack.#stack.pop();                    // undefined (and a console.error) when empty
+*/
+class RenderStack
+{
+    #items;
+    #owner;     // The class using it, for messages, e.g. "RenderTargetStack"
+    #what;      // What it holds, for messages, e.g. "target"
+
+    constructor(owner, what)
+    {
+        this.#items = [];
+        this.#owner = owner;
+        this.#what = what;
+    }
+
+    push(item) { this.#items.push(item); }
+
+    // The top item, taken off; undefined (with a console.error) if there's none
+    pop()
+    {
+        if (this.#items.length === 0)
+        {
+            console.error(`${this.#owner}.pop() without a push()`);
+                return undefined;
+        }
+
+        return this.#items.pop();
+    }
+
+    // The top item, or null when empty
+    getTop() { return (this.#items.length > 0) ? this.#items[this.#items.length - 1] : null; }
+
+    getDepth() { return this.#items.length; }
+
+    // True if any item passes test(item)
+    some(test) { return this.#items.some(test); }
+
+    // The items, bottom first, as a new array, for restore()
+    save() { return this.#items.slice(); }
+
+    // Back to the items of a save()
+    restore(saved) { this.#items = saved.slice(); }
+
+    clear() { this.#items.length = 0; }
+
+    /*
+        For the owner's beginFrame(): reports (console.error) how many items were
+        left pushed, and returns that count; the owner decides how to take them off
+        (pop() each, or clear()).
+    */
+    reportLeftPushed()
+    {
+        const n = this.#items.length;
+
+        if (n > 0)
+            console.error(`${this.#owner}.beginFrame(): ${n} ${this.#what}(s) were never popped`);
+
+        return n;
+    }
+}
+
+/*
+    ClipSpace - How design units reach the GL's clip space.
 
     Camera: setCamera(camera) draws the world through a Camera2D from then on;
     setCamera(null) draws in screen design units again (the world is the
     screen). The active camera's world-to-clip matrix is in the Frame uniform
     block (see RenderUniformBlocks), uploaded once when the camera changes, so
     every shader reads it without per-draw uniforms. A camera with a viewport
-    also clips drawing to it. Batcher sets the camera for each layer.
+    also clips drawing to it. RenderBatcher sets the camera for each layer.
 
-    Clipping: pushClipRect(x, y, width, height) limits drawing to a rect in
-    screen design units (the GL scissor test) until the matching
-    popClipRect(). Clip rects nest: each one is cut down to the one it's
-    inside, and to the active camera's viewport. Only what's drawn while it's
-    pushed is clipped, so with a Batcher push and pop inside something
-    drawn from the batcher (see submitDrawable()), not around submit().
+    Clipping to a rect is ClipRectStack's (below); ClipSpace sets the GL
+    scissor from its innermost rect, or the camera's viewport.
 
     The Frame block is created and given the screen mapping by WGLV.init()
     (uploadBuffer()), so drawing works without a camera or beginFrame(), and
     shaders loaded before any camera read it too. beginFrame() resets the
-    per-frame state.
+    per-frame state: no render targets, no clip rects, no camera.
 
     Surfaces: drawing goes to the canvas or to a RenderTarget (see
-    RenderTargets in render_target.js). Each surface has a design area (the
-    whole design resolution on the canvas, the target's design rect in a
+    RenderTargetStack in render_target.js). Each surface has a design area
+    (the whole design resolution on the canvas, the target's design rect in a
     target) that ClipSpace maps onto its pixels: the camera's world-to-screen
     matrix is taken on to the surface's clip space, and clip rects and camera
-    viewports to its pixels. RenderTargets saves ClipSpace's state on push()
-    (saveState()), starts the target clean (resetState()) and puts it back on
-    pop() (restoreState()).
+    viewports to its pixels. RenderTargetStack saves ClipSpace's state (the
+    camera and the clip rects) on push() (saveState()), starts the target
+    clean (resetState()) and puts it back on pop() (restoreState()).
 
     Each frame, after WGLV.beginFrame():
-        ClipSpace.beginFrame(); // No clip rects, no camera
-
-        ClipSpace.pushClipRect(100, 200, 400, 80);
-        model.render(transform);
-        ClipSpace.popClipRect();
+        ClipSpace.beginFrame(); // No render targets, no clip rects, no camera
 */
 class ClipSpace
 {
@@ -656,8 +720,6 @@ class ClipSpace
     static #uploadedSurface = new Vector4(); // The surface design area it was uploaded for
     static #isUploaded = false;
 
-    static #clipStack = [];     // Pushed clip rects in the surface's pixels: { x, y, w, h }, innermost last
-
     static #kIdentity = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 
     // Scratch, one per use so they never overwrite each other
@@ -667,21 +729,15 @@ class ClipSpace
     static #kPixelRect = new Vector4();
 
     /*
-        Back to the canvas (popping any RenderTargets left pushed), with no clip rects
+        Back to the canvas (popping any render targets left pushed), with no clip rects
         and no camera. Call each frame after WGLV.beginFrame().
     */
     static beginFrame()
     {
-        RenderTargets.beginFrame();
-
-        if (ClipSpace.#clipStack.length > 0)
-        {
-            console.error(`ClipSpace.beginFrame(): ${ClipSpace.#clipStack.length} clip rect(s) were never popped`);
-            ClipSpace.#clipStack.length = 0;
-        }
-
+        RenderTargetStack.beginFrame();
+        ClipRectStack._beginFrame();
         ClipSpace.setCamera(null);
-        ClipSpace.#applyClip();
+        ClipSpace._applyClip();
     }
 
     /*
@@ -723,7 +779,7 @@ class ClipSpace
         ClipSpace.#isUploaded = true;
 
         if (viewportChanged === true)
-            ClipSpace.#applyClip(); // A camera viewport clips too
+            ClipSpace._applyClip(); // A camera viewport clips too
 
         return true;
     }
@@ -734,7 +790,7 @@ class ClipSpace
     // The design area of the surface being drawn, written into out (a Vector4: x, y, width, height) and returned
     static getSurfaceRect(out = new Vector4())
     {
-        const target = RenderTargets.getCurrent();
+        const target = RenderTargetStack.getCurrent();
 
         if (target !== null)
             return target.getDesignRect(out);
@@ -746,7 +802,7 @@ class ClipSpace
     // Device pixels per design unit on the surface being drawn, across (the view scale on the canvas)
     static getSurfaceScale()
     {
-        const target = RenderTargets.getCurrent();
+        const target = RenderTargetStack.getCurrent();
 
         if (target === null)
             return WGLV.getViewScale();
@@ -757,25 +813,25 @@ class ClipSpace
     // A rect in screen design units in the surface's pixels ({ x, y, w, h }, rounded outward), e.g. for a GL viewport
     static toPixelRect(x, y, width, height) { return ClipSpace.#toPixels(x, y, width, height); }
 
-    // *** For RenderTargets ***
+    // *** For RenderTargetStack ***
 
     // The camera and clip rects, to put back with restoreState()
-    static saveState() { return { camera: ClipSpace.#camera, clips: ClipSpace.#clipStack.slice() }; }
+    static saveState() { return { camera: ClipSpace.#camera, clips: ClipRectStack._save() }; }
 
     // No camera and no clip rects, on the surface now being drawn
     static resetState()
     {
-        ClipSpace.#clipStack.length = 0;
+        ClipRectStack._clear();
         ClipSpace.setCamera(null);
-        ClipSpace.#applyClip();
+        ClipSpace._applyClip();
     }
 
     // Back to a saveState(), on the surface now being drawn
     static restoreState(state)
     {
-        ClipSpace.#clipStack = state.clips.slice();
+        ClipRectStack._restore(state.clips);
         ClipSpace.setCamera(state.camera);
-        ClipSpace.#applyClip();
+        ClipSpace._applyClip();
     }
 
     /*
@@ -793,52 +849,7 @@ class ClipSpace
         return ClipSpace.setCamera(ClipSpace.#camera);
     }
 
-    /*
-        Limits drawing to a rect in screen design units ((x, y) its bottom-left), cut
-        down to any clip rect already pushed (or the camera's viewport), until
-        popClipRect(). Returns false (pushing nothing) if the size isn't valid.
-    */
-    static pushClipRect(x, y, width, height)
-    {
-        if (WGLV.context === null)
-            return false;
-
-        if (Number.isFinite(x) === false || Number.isFinite(y) === false || Number.isFinite(width) === false || Number.isFinite(height) === false || width < 0 || height < 0)
-        {
-            console.error("ClipSpace.pushClipRect() needs a position and a size of 0 or more");
-                return false;
-        }
-
-        const outer = (ClipSpace.#clipStack.length > 0) ? ClipSpace.#clipStack[ClipSpace.#clipStack.length - 1] : ClipSpace.#getBaseRect();
-        const r = ClipSpace.#toPixels(x, y, width, height);
-
-        const left = Math.max(r.x, outer.x);
-        const bottom = Math.max(r.y, outer.y);
-        const right = Math.min(r.x + r.w, outer.x + outer.w);
-        const top = Math.min(r.y + r.h, outer.y + outer.h);
-
-        ClipSpace.#clipStack.push({ x: left, y: bottom, w: Math.max(0, right - left), h: Math.max(0, top - bottom) });
-        ClipSpace.#applyClip();
-            return true;
-    }
-
-    // Removes the last pushed clip rect; the one before it (or none) applies again
-    static popClipRect()
-    {
-        if (ClipSpace.#clipStack.length === 0)
-        {
-            console.error("ClipSpace.popClipRect() without a pushClipRect()");
-                return;
-        }
-
-        ClipSpace.#clipStack.pop();
-        ClipSpace.#applyClip();
-    }
-
-    // Clip rects pushed and not yet popped
-    static getClipDepth() { return ClipSpace.#clipStack.length; }
-
-    // Frees the Frame block's buffer; the next setCamera() or beginFrame() makes it again
+    // Frees the Frame block's buffer (and drops any clip rects); the next setCamera() or beginFrame() makes it again
     static unload()
     {
         if (ClipSpace.#frame !== null)
@@ -848,7 +859,42 @@ class ClipSpace
         ClipSpace.#camera = null;
         ClipSpace.#isUploaded = false;
         ClipSpace.#uploadedSurface.setXYZW(0, 0, 0, 0);
-        ClipSpace.#clipStack.length = 0;
+        ClipRectStack._clear();
+    }
+
+    // *** For ClipRectStack ***
+
+    // What clip rects are cut down to, in the surface's pixels ({ x, y, w, h }): the camera's viewport, or the whole surface
+    static _getBaseRect()
+    {
+        const view = ClipSpace.#getSurfacePixels();
+        const c = ClipSpace.#camera;
+
+        if (c === null || c.hasViewport() === false)
+            return view;
+
+        const v = c.getViewport(ClipSpace.#kViewport);
+        const r = ClipSpace.#toPixels(v.x, v.y, v.z, v.w);
+        const left = Math.max(r.x, view.x);
+        const bottom = Math.max(r.y, view.y);
+        const right = Math.min(r.x + r.w, view.x + view.w);
+        const top = Math.min(r.y + r.h, view.y + view.h);
+
+        return { x: left, y: bottom, w: Math.max(0, right - left), h: Math.max(0, top - bottom) };
+    }
+
+    // Sets the scissor (RenderState) to ClipRectStack's innermost rect or the camera's viewport, or off when neither applies
+    static _applyClip()
+    {
+        if (WGLV.context === null)
+            return;
+
+        let r = ClipRectStack.getTop(); // Null: off, as the GL viewport already clips drawing to the surface
+
+        if (r === null && ClipSpace.#camera !== null && ClipSpace.#camera.hasViewport() === true)
+            r = ClipSpace._getBaseRect();
+
+        RenderState.setScissor(r);
     }
 
     // *** Internal Methods ***
@@ -903,7 +949,7 @@ class ClipSpace
     // A rect in screen design units, in the surface's pixels, rounded outward so edges in between pixels aren't lost
     static #toPixels(x, y, width, height)
     {
-        const target = RenderTargets.getCurrent();
+        const target = RenderTargetStack.getCurrent();
         let ox = 0.0; // The design area's bottom-left, in pixels
         let oy = 0.0;
         let sx = 0.0; // Pixels per design unit
@@ -938,52 +984,97 @@ class ClipSpace
     // All of the surface being drawn, in its pixels: the canvas's view, or the whole target
     static #getSurfacePixels()
     {
-        const target = RenderTargets.getCurrent();
+        const target = RenderTargetStack.getCurrent();
 
         if (target !== null)
             return { x: 0, y: 0, w: target.getWidth(), h: target.getHeight() };
 
         return { x: WGLV.getViewportX(), y: WGLV.getViewportY(), w: WGLV.getViewportWidth(), h: WGLV.getViewportHeight() };
     }
-
-    // What clip rects are cut down to: the camera's viewport, or the whole surface
-    static #getBaseRect()
-    {
-        const view = ClipSpace.#getSurfacePixels();
-        const c = ClipSpace.#camera;
-
-        if (c === null || c.hasViewport() === false)
-            return view;
-
-        const v = c.getViewport(ClipSpace.#kViewport);
-        const r = ClipSpace.#toPixels(v.x, v.y, v.z, v.w);
-        const left = Math.max(r.x, view.x);
-        const bottom = Math.max(r.y, view.y);
-        const right = Math.min(r.x + r.w, view.x + view.w);
-        const top = Math.min(r.y + r.h, view.y + view.h);
-
-        return { x: left, y: bottom, w: Math.max(0, right - left), h: Math.max(0, top - bottom) };
-    }
-
-    // Sets the scissor (RenderState) to the innermost clip rect or the camera's viewport, or off when neither applies
-    static #applyClip()
-    {
-        if (WGLV.context === null)
-            return;
-
-        let r = null; // Off: the GL viewport already clips drawing to the surface
-
-        if (ClipSpace.#clipStack.length > 0)
-            r = ClipSpace.#clipStack[ClipSpace.#clipStack.length - 1];
-        else if (ClipSpace.#camera !== null && ClipSpace.#camera.hasViewport() === true)
-            r = ClipSpace.#getBaseRect();
-
-        RenderState.setScissor(r);
-    }
 }
 
 // The Frame block's buffer is made by WGLV.init(), so every shader declaring it finds it at the binding point (see RenderUniformBlocks)
 RenderUniformBlocks.setBufferProvider(RenderUniformBlocks.kFrame, ClipSpace.uploadBuffer);
+
+/*
+    ClipRectStack - The stack of clip rects: push(x, y, width, height) limits
+    drawing to a rect in screen design units (the GL scissor test, set by
+    ClipSpace) until the matching pop(). Rects nest: each one is cut down to
+    the one it's inside, and to the active camera's viewport. Only what's
+    drawn while it's pushed is clipped, so with a RenderBatcher push and pop
+    inside something drawn from the batcher (see submitDrawable()), not
+    around submit().
+
+    Each render target starts with none of its own (RenderTargetStack saves
+    and puts back the canvas's), and ClipSpace.beginFrame() reports and drops
+    any left pushed.
+
+        ClipRectStack.push(100, 200, 400, 80);
+        model.render(transform);
+        ClipRectStack.pop();
+*/
+class ClipRectStack
+{
+    static #stack = new RenderStack("ClipRectStack", "clip rect");   // Rects in the surface's pixels: { x, y, w, h }
+
+    /*
+        Limits drawing to a rect in screen design units ((x, y) its bottom-left), cut
+        down to the rect already pushed (or the camera's viewport), until pop().
+        Returns false (pushing nothing) if the size isn't valid or WGLV isn't set up.
+    */
+    static push(x, y, width, height)
+    {
+        if (WGLV.context === null)
+            return false;
+
+        if (Number.isFinite(x) === false || Number.isFinite(y) === false || Number.isFinite(width) === false || Number.isFinite(height) === false || width < 0 || height < 0)
+        {
+            console.error("ClipRectStack.push() needs a position and a size of 0 or more");
+                return false;
+        }
+
+        const outer = ClipRectStack.#stack.getTop() ?? ClipSpace._getBaseRect();
+        const r = ClipSpace.toPixelRect(x, y, width, height);
+
+        const left = Math.max(r.x, outer.x);
+        const bottom = Math.max(r.y, outer.y);
+        const right = Math.min(r.x + r.w, outer.x + outer.w);
+        const top = Math.min(r.y + r.h, outer.y + outer.h);
+
+        ClipRectStack.#stack.push({ x: left, y: bottom, w: Math.max(0, right - left), h: Math.max(0, top - bottom) });
+        ClipSpace._applyClip();
+            return true;
+    }
+
+    // Removes the last pushed rect; the one before it (or none) applies again. Returns false if none was pushed.
+    static pop()
+    {
+        if (ClipRectStack.#stack.pop() === undefined)
+            return false;
+
+        ClipSpace._applyClip();
+            return true;
+    }
+
+    // The innermost rect, in the surface's pixels ({ x, y, w, h }, read-only), or null when none is pushed
+    static getTop() { return ClipRectStack.#stack.getTop(); }
+
+    // Rects pushed and not yet popped
+    static getDepth() { return ClipRectStack.#stack.getDepth(); }
+
+    // *** For ClipSpace ***
+
+    static _save() { return ClipRectStack.#stack.save(); }
+    static _restore(saved) { ClipRectStack.#stack.restore(saved); }
+    static _clear() { ClipRectStack.#stack.clear(); }
+
+    // Reports and drops any rects left pushed (the scissor is ClipSpace.beginFrame()'s to set)
+    static _beginFrame()
+    {
+        if (ClipRectStack.#stack.reportLeftPushed() > 0)
+            ClipRectStack.#stack.clear();
+    }
+}
 
 /*
     DrawTransforms - The Transforms uniform block's values (see

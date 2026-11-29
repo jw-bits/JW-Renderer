@@ -23,22 +23,34 @@
     The bundle is one script with a single "use strict" at the top, so every
     file runs strict (class bodies already do).
 
-    The minifier is deliberately simple. It only removes a line break after
-    ; { , ( or [, where automatic semicolon insertion can't happen, and keeps
-    lines to about 500 characters so error line numbers stay useful. It
+    Minifying: with tools/esbuild/esbuild.exe there (esbuild's Windows build,
+    kept in tools/ rather than installed), esbuild minifies the joined file
+    with its full --minify: local variables, parameters and private #fields get
+    short names, while the global class names, public members and console calls
+    stay. The syntax is kept as it is (no target), and lines to about
+    kMaxLineLength. Stack traces from the .min.js show the short names; use
+    jw-renderer.js when debugging. If esbuild fails,
+    the build stops with its message. Without the tools folder or the exe,
+    the built-in Minifier below does it, as before.
+
+    The built-in minifier is deliberately simple. It only removes a line break
+    after ; { , ( or [, where automatic semicolon insertion can't happen, and
+    keeps lines to about 500 characters so error line numbers stay useful. It
     copies strings, template literals (the shader sources) and regular
-    expressions exactly.
-    It renames nothing. Both outputs are compiled (not run) before the build
-    reports success.
+    expressions exactly. It renames nothing.
+
+    Both outputs are compiled (not run) before the build reports success.
 */
 
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
+const childProcess = require("child_process");
 
 const kRoot = path.resolve(__dirname, "..");
 const kOutDir = path.join(kRoot, "dist");
 const kOutName = "jw-renderer";
+const kEsbuild = path.join(kRoot, "tools", "esbuild", "esbuild.exe");
 
 // The load order: each file may only use what's above it when it loads
 const kFiles = [
@@ -59,6 +71,7 @@ const kFiles = [
     "js/rendering/wglv.js",
     "js/rendering/buffers.js",
     "js/scenes/entity.js",
+    "js/scenes/scene.js",
     "js/scenes/camera.js",
     "js/rendering/textures.js",
     "js/rendering/sampler.js",
@@ -73,7 +86,7 @@ const kFiles = [
     "js/rendering/particles.js",
     "js/rendering/font.js",
     "js/rendering/text.js",
-    "js/rendering/batching.js",
+    "js/rendering/render_batcher.js",
     "js/rendering/post_effects.js",
 
     "js/motion/motion_defines.js",
@@ -81,6 +94,15 @@ const kFiles = [
     "js/motion/motion_action.js",
     "js/motion/motion_chain.js",
     "js/motion/motion_controller.js",
+
+    "js/physics/physics_defines.js",
+    "js/physics/physics_shapes.js",
+    "js/physics/physics_collision.js",
+    "js/physics/physics_contact.js",
+    "js/physics/physics_solver.js",
+    "js/physics/physics_body.js",
+    "js/physics/physics_batcher.js",
+    "js/physics/physics_entity.js",
 
     "js/spine/spine_defines.js",
     "js/spine/spine_utils.js",
@@ -430,6 +452,37 @@ function listJsFiles(dir, rel, out)
     return out;
 }
 
+/*
+    src minified by esbuild (kEsbuild): its full --minify (whitespace, syntax, and
+    local and private #names shortened; the global class names and public members
+    are kept, as the pages use them), console calls kept, no syntax lowered, lines
+    up to Minifier.kMaxLineLength. Returns the text, or null (with esbuild's
+    message logged) if it fails. Its warnings are passed on.
+*/
+function minifyWithEsbuild(src)
+{
+    const args = ["--loader=js", "--minify", "--legal-comments=none",
+                  "--charset=utf8", `--line-limit=${Minifier.kMaxLineLength}`, "--log-level=warning"];
+    const result = childProcess.spawnSync(kEsbuild, args, { input: src, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, windowsHide: true });
+
+    if (result.error !== undefined)
+    {
+        console.error(`Roll-up: couldn't run esbuild (${kEsbuild}): ${result.error.message}`);
+            return null;
+    }
+
+    if (result.stderr.trim().length > 0)
+        console.warn(result.stderr.trimEnd());
+
+    if (result.status !== 0)
+    {
+        console.error(`Roll-up: esbuild failed (exit ${result.status}) minifying ${kOutName}.js`);
+            return null;
+    }
+
+    return result.stdout;
+}
+
 // Compiles (doesn't run) text; logs and returns false on a syntax error
 function checkSyntax(text, filename)
 {
@@ -469,16 +522,29 @@ function main()
         parts.push(`\n// ---- ${rel} ----\n\n`, readSource(rel));
 
     const bundle = parts.join("");
+    const useEsbuild = fs.existsSync(kEsbuild);
     let minified = "";
 
-    try
+    if (useEsbuild === true)
     {
-        minified = banner + Minifier.minify(bundle);
+        const out = minifyWithEsbuild(bundle);
+
+        if (out === null)
+            return false; // Stops rather than quietly using the built-in minifier
+
+        minified = banner + out;
     }
-    catch (e)
+    else
     {
-        console.error(`Roll-up: couldn't minify: ${e.message} (of ${kOutName}.js)`);
-            return false;
+        try
+        {
+            minified = banner + Minifier.minify(bundle);
+        }
+        catch (e)
+        {
+            console.error(`Roll-up: couldn't minify: ${e.message} (of ${kOutName}.js)`);
+                return false;
+        }
     }
 
     const bundlePath = path.join(kOutDir, kOutName + ".js");
@@ -493,7 +559,7 @@ function main()
 
     const kb = (text) => (Buffer.byteLength(text, "utf8") / 1024).toFixed(1) + " KB";
 
-    console.log(`Roll-up: ${kFiles.length} files`);
+    console.log(`Roll-up: ${kFiles.length} files, minified by ${useEsbuild ? "esbuild (tools/esbuild)" : "the built-in minifier"}`);
     console.log(`    dist/${kOutName}.js      ${kb(bundle)}`);
     console.log(`    dist/${kOutName}.min.js  ${kb(minified)}`);
         return true;

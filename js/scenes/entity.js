@@ -463,7 +463,7 @@ class Entity
             child.render();
     }
 
-    // Queues its model (if it has a loaded one) at its world transform on a Batcher layer, then each child's submit()
+    // Queues its model (if it has a loaded one) at its world transform on a RenderBatcher layer, then each child's submit()
     submit(batcher, layer = 0)
     {
         if (this.#model !== null && this.#model.isLoaded() === true)

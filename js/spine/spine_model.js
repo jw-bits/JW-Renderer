@@ -3,7 +3,7 @@
 /*
     Skeleton2D - Plays and draws a Spine skeleton: a Model2D, so an Entity can
     hold it (its transform, hierarchy, color and motion all apply) and a
-    Batcher can draw it. Engine code, not a port; it follows spine-webgl
+    RenderBatcher can draw it. Engine code, not a port; it follows spine-webgl
     4.0's SkeletonRenderer.draw().
 
     Usage:
@@ -56,7 +56,7 @@
     updateAttachments() mark it stale, so call updateAttachments() after
     posing by hand.
 
-    Culling: on a Batcher layer with setLayerCulled(), a skeleton is skipped
+    Culling: on a RenderBatcher layer with setLayerCulled(), a skeleton is skipped
     when its getCullBounds() box is out of view. That's the pose's world box
     unless setCullBounds() gives a fixed box in skeleton units (e.g. fitted
     over its animations), which saves working the pose's box out each frame.
@@ -103,12 +103,12 @@
     every Skeleton2D): each clipped triangle becomes its own vertices.
 
     Batching: draw() binds its own Materials (bindsOwnMaterials()), one per
-    page and blend mode from MaterialManager, so a Batcher forgets what it
+    page and blend mode from MaterialManager, so a RenderBatcher forgets what it
     had bound after drawing one. getDrawCount() is the draws its last draw()
     made. Each draw() rebuilds the stream from the pose as it is then.
 
     Merged draws: every Skeleton2D has the same getBatchDrawer(), so a
-    Batcher hands it skeletons that are next to each other in a group (the
+    RenderBatcher hands it skeletons that are next to each other in a group (the
     same first page and shader, in submission order). It puts each one's
     stream, as posed and tinted, into one shared stream with the skeleton's
     item index after each vertex (RenderAttributes.kVector1), its draw
@@ -134,7 +134,7 @@ class Skeleton2D extends Model2D
     static #kLight = new Vector4();             // Scratch: the vertex colors given to the clipper
     static #kDark = new Vector4();
 
-    // Merged draws (see Batching above): what Batcher hands consecutive Skeleton2Ds to
+    // Merged draws (see Batching above): what RenderBatcher hands consecutive Skeleton2Ds to
     static #kBatchDrawer = {
         begin() { Skeleton2D.#batchBegin(); },
         add(model, transform, color) { Skeleton2D.#batchAdd(model, transform, color); },
@@ -253,7 +253,7 @@ class Skeleton2D extends Model2D
         this.#stride = (twoColor === true) ? Skeleton2D.#kFloatsPerVertexTwoColor : Skeleton2D.#kFloatsPerVertex;
         this.#materials.clear();
 
-        // The base's own Material: the first page, normal blending (what Batcher groups it by)
+        // The base's own Material: the first page, normal blending (what RenderBatcher groups it by)
         const material = this.#getMaterial(page, BlendMode.kPremultiplied);
 
         if (material === null)
@@ -550,7 +550,7 @@ class Skeleton2D extends Model2D
     }
 
     /*
-        Gives culling (see Batcher.setLayerCulled()) a fixed box in skeleton units, like
+        Gives culling (see RenderBatcher.setLayerCulled()) a fixed box in skeleton units, like
         getLocalBounds()' (a Bounds2D, copied), e.g. one fitted over every pose its
         animations reach, so it doesn't work out the pose's box each frame. null goes
         back to the pose's box. Kept until changed or unload(). Returns false if bounds
@@ -647,13 +647,13 @@ class Skeleton2D extends Model2D
         return this.#hitBounds;
     }
 
-    // True: draw() binds its own Materials, one per page and blend mode (see Batcher)
+    // True: draw() binds its own Materials, one per page and blend mode (see RenderBatcher)
     bindsOwnMaterials() { return true; }
 
     // Draw calls the last draw() made
     getDrawCount() { return this.#drawCount; }
 
-    // The drawer every Skeleton2D shares, so Batcher draws skeletons next to each other in a group together (see Model2D.getBatchDrawer())
+    // The drawer every Skeleton2D shares, so RenderBatcher draws skeletons next to each other in a group together (see Model2D.getBatchDrawer())
     getBatchDrawer() { return Skeleton2D.#kBatchDrawer; }
 
     /*

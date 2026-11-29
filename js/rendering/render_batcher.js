@@ -1,7 +1,7 @@
 "use strict";
 
 /*
-    Batcher - Collects Model2Ds (Rect2D, Text2D, ...) during a frame,
+    RenderBatcher - Collects Model2Ds (Rect2D, Text2D, ...) during a frame,
     then draws them all in one go, layer by layer, grouped by Material.
 
     Layers run 0 - 7: 0 is drawn first (farthest back), 7 last (top-most).
@@ -18,7 +18,7 @@
     a certain way (e.g. board 0, pieces 2, UI 5).
 
     Usage:
-        let batcher = new Batcher(); // After WGLV.init()
+        let batcher = new RenderBatcher(); // After WGLV.init()
         let t = new Transform2D();
 
         // Each frame
@@ -78,7 +78,7 @@
     with nothing on any of a range's layers skips its chain.
 
         batcher.setLayerPost(Layers.kWorld, Layers.kEffects, bloomChain);
-        batcher.setLayerPost(Batcher.kMinLayer, Batcher.kMaxLayer, crtChain); // Everything
+        batcher.setLayerPost(RenderBatcher.kMinLayer, RenderBatcher.kMaxLayer, crtChain); // Everything
 
     Blend modes: each Material's (see BlendMode); models with different
     modes never share an instanced draw.
@@ -105,7 +105,7 @@
     CachedLayer (below) draws a batch once into a RenderTarget and shows it
     each frame as one textured rect.
 */
-class Batcher
+class RenderBatcher
 {
     static kMinLayer = 0;
     static kMaxLayer = 7;
@@ -160,7 +160,7 @@ class Batcher
         this.#postBegins = [];
         this.#postEnds = [];
 
-        for (let i = 0; i < Batcher.kLayerCount; ++i)
+        for (let i = 0; i < RenderBatcher.kLayerCount; ++i)
         {
             this.#layers.push([]);
             this.#groups.push(new Map());
@@ -186,7 +186,7 @@ class Batcher
         this.#binder = new BatchBinder();
 
         if (this.#setupInstancing() === false)
-            console.error("Batcher couldn't set up instanced drawing; Rect2Ds will be drawn one at a time");
+            console.error("RenderBatcher couldn't set up instanced drawing; Rect2Ds will be drawn one at a time");
     }
 
     /*
@@ -200,21 +200,21 @@ class Batcher
     */
     submit(model, transform, layer = 0, material = null, color = Vector4.kWhite)
     {
-        if (Number.isInteger(layer) === false || layer < Batcher.kMinLayer || layer > Batcher.kMaxLayer)
+        if (Number.isInteger(layer) === false || layer < RenderBatcher.kMinLayer || layer > RenderBatcher.kMaxLayer)
         {
-            console.error(`Batcher.submit(): layer must be ${Batcher.kMinLayer} - ${Batcher.kMaxLayer}`);
+            console.error(`RenderBatcher.submit(): layer must be ${RenderBatcher.kMinLayer} - ${RenderBatcher.kMaxLayer}`);
                 return false;
         }
 
         if ((model instanceof Model2D) === false)
         {
-            console.error("Batcher.submit() needs a Model2D (Rect2D, Text2D, ...)");
+            console.error("RenderBatcher.submit() needs a Model2D (Rect2D, Text2D, ...)");
                 return false;
         }
 
         if ((transform instanceof Transform2D) === false)
         {
-            console.error("Batcher.submit() needs a Transform2D to draw the model at");
+            console.error("RenderBatcher.submit() needs a Transform2D to draw the model at");
                 return false;
         }
 
@@ -223,7 +223,7 @@ class Batcher
 
         if (material !== null && ((material instanceof Material) === false || material.isLoaded() === false))
         {
-            console.error("Batcher.submit() needs a loaded Material, or null for the model's own");
+            console.error("RenderBatcher.submit() needs a loaded Material, or null for the model's own");
                 return false;
         }
 
@@ -267,15 +267,15 @@ class Batcher
     */
     submitDrawable(drawable, layer = 0)
     {
-        if (Number.isInteger(layer) === false || layer < Batcher.kMinLayer || layer > Batcher.kMaxLayer)
+        if (Number.isInteger(layer) === false || layer < RenderBatcher.kMinLayer || layer > RenderBatcher.kMaxLayer)
         {
-            console.error(`Batcher.submitDrawable(): layer must be ${Batcher.kMinLayer} - ${Batcher.kMaxLayer}`);
+            console.error(`RenderBatcher.submitDrawable(): layer must be ${RenderBatcher.kMinLayer} - ${RenderBatcher.kMaxLayer}`);
                 return false;
         }
 
         if (typeof drawable?.render !== "function")
         {
-            console.error("Batcher.submitDrawable() needs an object with a render() method");
+            console.error("RenderBatcher.submitDrawable() needs an object with a render() method");
                 return false;
         }
 
@@ -290,9 +290,9 @@ class Batcher
     */
     setLayerLit(layer, lit)
     {
-        if (Number.isInteger(layer) === false || layer < Batcher.kMinLayer || layer > Batcher.kMaxLayer)
+        if (Number.isInteger(layer) === false || layer < RenderBatcher.kMinLayer || layer > RenderBatcher.kMaxLayer)
         {
-            console.error(`Batcher.setLayerLit(): layer must be ${Batcher.kMinLayer} - ${Batcher.kMaxLayer}`);
+            console.error(`RenderBatcher.setLayerLit(): layer must be ${RenderBatcher.kMinLayer} - ${RenderBatcher.kMaxLayer}`);
                 return false;
         }
 
@@ -307,7 +307,7 @@ class Batcher
     {
         if (camera !== null && (camera instanceof Camera2D) === false)
         {
-            console.error("Batcher.setCamera() needs a Camera2D or null");
+            console.error("RenderBatcher.setCamera() needs a Camera2D or null");
                 return false;
         }
 
@@ -324,9 +324,9 @@ class Batcher
     */
     setLayerFollowsCamera(layer, follows)
     {
-        if (Number.isInteger(layer) === false || layer < Batcher.kMinLayer || layer > Batcher.kMaxLayer)
+        if (Number.isInteger(layer) === false || layer < RenderBatcher.kMinLayer || layer > RenderBatcher.kMaxLayer)
         {
-            console.error(`Batcher.setLayerFollowsCamera(): layer must be ${Batcher.kMinLayer} - ${Batcher.kMaxLayer}`);
+            console.error(`RenderBatcher.setLayerFollowsCamera(): layer must be ${RenderBatcher.kMinLayer} - ${RenderBatcher.kMaxLayer}`);
                 return false;
         }
 
@@ -343,9 +343,9 @@ class Batcher
     */
     setLayerCulled(layer, culled)
     {
-        if (Number.isInteger(layer) === false || layer < Batcher.kMinLayer || layer > Batcher.kMaxLayer)
+        if (Number.isInteger(layer) === false || layer < RenderBatcher.kMinLayer || layer > RenderBatcher.kMaxLayer)
         {
-            console.error(`Batcher.setLayerCulled(): layer must be ${Batcher.kMinLayer} - ${Batcher.kMaxLayer}`);
+            console.error(`RenderBatcher.setLayerCulled(): layer must be ${RenderBatcher.kMinLayer} - ${RenderBatcher.kMaxLayer}`);
                 return false;
         }
 
@@ -362,17 +362,17 @@ class Batcher
     */
     setLayerPost(first, last, chain)
     {
-        const isLayer = (l) => (Number.isInteger(l) === true && l >= Batcher.kMinLayer && l <= Batcher.kMaxLayer);
+        const isLayer = (l) => (Number.isInteger(l) === true && l >= RenderBatcher.kMinLayer && l <= RenderBatcher.kMaxLayer);
 
         if (isLayer(first) === false || isLayer(last) === false || first > last)
         {
-            console.error(`Batcher.setLayerPost(): first and last must be layers ${Batcher.kMinLayer} - ${Batcher.kMaxLayer}, first <= last`);
+            console.error(`RenderBatcher.setLayerPost(): first and last must be layers ${RenderBatcher.kMinLayer} - ${RenderBatcher.kMaxLayer}, first <= last`);
                 return false;
         }
 
         if ((chain instanceof PostChain) === false || chain.isLoaded() === false)
         {
-            console.error("Batcher.setLayerPost() needs a loaded PostChain");
+            console.error("RenderBatcher.setLayerPost() needs a loaded PostChain");
                 return false;
         }
 
@@ -383,13 +383,13 @@ class Batcher
 
             if (r.chain === chain)
             {
-                console.error("Batcher.setLayerPost(): that chain already has a range; clearLayerPost() it first");
+                console.error("RenderBatcher.setLayerPost(): that chain already has a range; clearLayerPost() it first");
                     return false;
             }
 
             if (isApart === false && (isNested === false || (first === r.first && last === r.last)))
             {
-                console.error(`Batcher.setLayerPost(): ${first} - ${last} overlaps ${r.first} - ${r.last}; ranges can only nest`);
+                console.error(`RenderBatcher.setLayerPost(): ${first} - ${last} overlaps ${r.first} - ${r.last}; ranges can only nest`);
                     return false;
             }
         }
@@ -423,7 +423,7 @@ class Batcher
 
         this.#uploadInstances(); // Every layer's instanced values, in one upload
 
-        for (let l = 0; l < Batcher.kLayerCount; ++l)
+        for (let l = 0; l < RenderBatcher.kLayerCount; ++l)
         {
             for (const r of this.#postBegins[l])
             {
@@ -464,7 +464,7 @@ class Batcher
     // Drops everything submitted without drawing it
     clear()
     {
-        for (let l = 0; l < Batcher.kLayerCount; ++l)
+        for (let l = 0; l < RenderBatcher.kLayerCount; ++l)
         {
             this.#layers[l].length = 0;
             this.#groups[l].clear();
@@ -509,7 +509,7 @@ class Batcher
     // Per layer, the ranges to begin (outermost, the longest, first) and end (innermost first)
     #sortPostRanges()
     {
-        for (let l = 0; l < Batcher.kLayerCount; ++l)
+        for (let l = 0; l < RenderBatcher.kLayerCount; ++l)
         {
             this.#postBegins[l] = this.#postRanges.filter((r) => r.first === l).sort((a, b) => (b.last - b.first) - (a.last - a.first));
             this.#postEnds[l] = this.#postRanges.filter((r) => r.last === l).sort((a, b) => (a.last - a.first) - (b.last - b.first));
@@ -519,14 +519,14 @@ class Batcher
     // True if model's cull box at transform misses the view: the camera's world rect if layer follows it, else the surface's design rect
     #isOutOfView(model, transform, layer)
     {
-        let view = Batcher.#kCullView;
+        let view = RenderBatcher.#kCullView;
 
         if (this.#camera !== null && this.#ignoresCamera[layer] === false)
-            view.setFromVector4(this.#camera.getWorldBounds(Batcher.#kCameraRect));
+            view.setFromVector4(this.#camera.getWorldBounds(RenderBatcher.#kCameraRect));
         else
-            view.setFromVector4(ClipSpace.getSurfaceRect(Batcher.#kCameraRect)); // The canvas, or the RenderTarget being drawn
+            view.setFromVector4(ClipSpace.getSurfaceRect(RenderBatcher.#kCameraRect)); // The canvas, or the RenderTarget being drawn
 
-        return (model.getCullBounds(transform, Batcher.#kCullBox).intersects(view) === false);
+        return (model.getCullBounds(transform, RenderBatcher.#kCullBox).intersects(view) === false);
     }
 
     // True if anything was submitted on layers first - last
@@ -731,12 +731,12 @@ class Batcher
         if (count <= this.#instCapacity)
             return;
 
-        let capacity = Math.max(this.#instCapacity, Batcher.#kStartCapacity);
+        let capacity = Math.max(this.#instCapacity, RenderBatcher.#kStartCapacity);
 
         while (capacity < count)
             capacity *= 2;
 
-        this.#instData = new Float32Array(capacity * Batcher.#kFloatsPerInstance);
+        this.#instData = new Float32Array(capacity * RenderBatcher.#kFloatsPerInstance);
         this.#instCapacity = capacity;
         this.#instMesh.setInstanceData(this.#instData);
     }
@@ -753,7 +753,7 @@ class Batcher
 
             if (shader === null)
             {
-                console.error("Batcher: a lit shader couldn't be built; lit layers will draw unlit");
+                console.error("RenderBatcher: a lit shader couldn't be built; lit layers will draw unlit");
                 this.#litShaders[i] = false;
             }
             else
@@ -790,17 +790,17 @@ class Batcher
             [InstancedAttributes.kVector0, 11] // UV rect
         ];
 
-        if (this.#instMesh.load(new Float32Array([0, 0,  1, 0,  1, 1,  0, 1]), Batcher.#kFloatsPerInstance, attribs) === false)
+        if (this.#instMesh.load(new Float32Array([0, 0,  1, 0,  1, 1,  0, 1]), RenderBatcher.#kFloatsPerInstance, attribs) === false)
             return false; // The shader is ShaderManager's; left loaded
 
         this.#instShader = shader;
-        this.#reserve(Batcher.#kStartCapacity);
+        this.#reserve(RenderBatcher.#kStartCapacity);
             return true;
     }
 }
 
 /*
-    BatchBinder - Batcher's record of the shader, textures and samplers it
+    BatchBinder - RenderBatcher's record of the shader, textures and samplers it
     bound during a render(), so binding the same ones again sends nothing to
     the GL. Each texture unit (0 - 3) is tracked by what it really binds
     (an AtlasSubTexture binds its atlas's Texture), so models using different
@@ -808,12 +808,12 @@ class Batcher
     the bind.
 
     Anything else that binds (a drawable, a post chain) leaves the record
-    wrong, so Batcher calls reset() at the start of render() and after each
+    wrong, so RenderBatcher calls reset() at the start of render() and after each
     of those. Uniforms are left to the Materials; sampler uniforms are
     program state, so each Material's are pointed at their units once per
     shader (Material.setTextureUnits()).
 
-    Counts the binds it sent and the ones it skipped (see Batcher.getBindsSent()).
+    Counts the binds it sent and the ones it skipped (see RenderBatcher.getBindsSent()).
 */
 class BatchBinder
 {
@@ -1030,11 +1030,11 @@ class CachedLayer
             this.#target.resize(size.width, size.height);
         }
 
-        if (RenderTargets.push(this.#target) === false)
+        if (RenderTargetStack.push(this.#target) === false)
             return false;
 
         drawFn();
-        RenderTargets.pop();
+        RenderTargetStack.pop();
 
         this.#isDirty = false;
         this.#drawnScale = scale;

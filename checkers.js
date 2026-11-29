@@ -163,7 +163,7 @@ const Colors = {
     kSpark: new Vector4(1.0, 0.85, 0.40, 1.0)
 };
 
-// Batcher layers, back (0) to front (7). Things with different materials
+// RenderBatcher layers, back (0) to front (7). Things with different materials
 // that must overlap a certain way (a button and its label) go on different layers.
 const Layers = {
     kBoard: 0,        // Border, then squares (one material, so submission order holds)
@@ -257,7 +257,7 @@ function appSetup()
 async function loadAssets()
 {
     FontManager.setDefaultFamily(FONT_FAMILY);
-    gBatcher = new Batcher();
+    gBatcher = new RenderBatcher();
     gUIFont = FontManager.getDefault();
 
     // Build the shaders now, so none compiles mid-frame the first time it's drawn

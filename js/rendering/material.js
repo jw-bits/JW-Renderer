@@ -186,7 +186,7 @@ class Material
     /*
         Like getKey() without the shader: just the textures, samplers and blend mode,
         e.g. "t7,9|p-,12|b0". Materials with different shaders but the same textures,
-        samplers and blend mode share it, which is what Batcher's instanced
+        samplers and blend mode share it, which is what RenderBatcher's instanced
         drawing needs (it uses its own shader). An AtlasSubTexture counts as its
         atlas's Texture, since that's what it binds: AtlasSubTextures of one atlas
         (and the atlas Texture itself) batch together, each drawing its own
@@ -207,7 +207,7 @@ class Material
         Sets the blend mode and binds the shader, and every texture with its sampler
         (each in its own unit, whether or not the shader reads it). Call before
         setUniform() and drawing. Either the shader or the textures can be skipped,
-        e.g. Batcher binds only the textures and then a shader of its own.
+        e.g. RenderBatcher binds only the textures and then a shader of its own.
     */
     bind(bindShader = true, bindTextures = true)
     {
@@ -275,7 +275,7 @@ class Material
     /*
         Points the shader's sampler uniforms at their texture units (u_tex0 at 0
         ...). The shader must be bound. bind() does this; a program keeps the
-        values, so Batcher does it once per Material and shader.
+        values, so RenderBatcher does it once per Material and shader.
     */
     setTextureUnits()
     {

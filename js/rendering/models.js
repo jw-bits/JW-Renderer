@@ -65,7 +65,7 @@
     texture unit 0, it's that AtlasSubTexture's part of the atlas, and a Sprite's
     frames are within it.
 
-    Instancing: canInstance(material) says whether Batcher may draw the
+    Instancing: canInstance(material) says whether RenderBatcher may draw the
     model with its instanced shader, given the Material it's drawn with: a
     plain quad filling width x height, drawing a UV rect of texture unit 0,
     tinted by the color it's drawn with. It's false unless a subclass overrides it; Rect2D
@@ -195,19 +195,19 @@ class Model2D
     }
 
     /*
-        The box a Batcher culls the model by when drawn at transform (see
-        Batcher.setLayerCulled()), written into out (a Bounds2D) and returned: an empty
+        The box a RenderBatcher culls the model by when drawn at transform (see
+        RenderBatcher.setLayerCulled()), written into out (a Bounds2D) and returned: an empty
         box is culled. getWorldBounds() unless a subclass has a cheaper one
         (Skeleton2D.setCullBounds()).
     */
     getCullBounds(transform, out = new Bounds2D()) { return this.getWorldBounds(transform, out); }
 
-    // True if Batcher may draw this with its instanced shader when drawn with material (see the top of this file). Subclasses opt in.
+    // True if RenderBatcher may draw this with its instanced shader when drawn with material (see the top of this file). Subclasses opt in.
     canInstance(material = this.#material) { return false; }
 
     /*
         True if draw() binds Materials of its own (Skeleton2D: one per atlas page and
-        blend mode) rather than drawing with the bound one. Batcher then doesn't bind
+        blend mode) rather than drawing with the bound one. RenderBatcher then doesn't bind
         one for it and forgets what was bound afterwards. False unless a subclass says so.
     */
     bindsOwnMaterials() { return false; }
@@ -217,7 +217,7 @@ class Model2D
 
     /*
         An object that draws many models of this kind together, or null (the default)
-        to be drawn one at a time. Batcher hands consecutive models of a group with the
+        to be drawn one at a time. RenderBatcher hands consecutive models of a group with the
         same drawer to it: drawer.begin(), then drawer.add(model, transform, color) for
         each (the batcher's copies, read-only), then drawer.end(), which draws them
         in that order and returns its draw calls. Only for models that bind their own
@@ -270,7 +270,7 @@ class Model2D
 
     /*
         Draws with the given values, without binding the material: it must
-        already be bound. Used by Batcher, which binds a material once for many
+        already be bound. Used by RenderBatcher, which binds a material once for many
         models and replays the values captured when each was submitted.
 
         transform is a Transform2D whose position is the bottom-left corner to
@@ -425,7 +425,7 @@ class Model2D
     3 times up; setUVOffset(x, y) shifts it, in texture widths / heights (animate
     it to scroll). The texture's Sampler must wrap with REPEAT (or
     MIRRORED_REPEAT) for anything outside 0..1; the default sampler clamps. Both
-    are part of getUVRect(), so tiled Rect2Ds still batch (see Batcher).
+    are part of getUVRect(), so tiled Rect2Ds still batch (see RenderBatcher).
 
     An AtlasSubTexture (see TextureAtlas) can't tile or offset: REPEAT would wrap the
     whole atlas. It's drawn once, and setting a tile or offset logs an error.
@@ -464,7 +464,7 @@ class Rect2D extends Model2D
     getUVOffsetX() { return this.#uvRect.getX(); }
     getUVOffsetY() { return this.#uvRect.getY(); }
 
-    // The offset and tile, for draw() and Batcher; an AtlasSubTexture's UV rect instead (no tiling)
+    // The offset and tile, for draw() and RenderBatcher; an AtlasSubTexture's UV rect instead (no tiling)
     getUVRect() { return this._getSubTexture()?.getUVRect() ?? this.#uvRect; }
 
     // _source is a Texture or a loaded Material. _width / _height default to its texture's size.
@@ -527,7 +527,7 @@ class Rect2D extends Model2D
 
     /*
         The shader Rect2D uses when loading from a Texture (null if it can't be built).
-        Build shared Materials with it too: Batcher only draws a Rect2D in a
+        Build shared Materials with it too: RenderBatcher only draws a Rect2D in a
         single instanced call when its Material uses this shader.
     */
     static getDefaultShader()
@@ -814,7 +814,7 @@ class Text2D extends Model2D
     #fontWeight;
 
     #texture;  // Owned: updated in place each time the text is rasterized
-    #material; // Owned: this texture with Rect2D's default shader (so Batcher can instance it)
+    #material; // Owned: this texture with Rect2D's default shader (so RenderBatcher can instance it)
 
     // Drawn into the texture
     #textColor;    // Vector4
@@ -1054,7 +1054,7 @@ class Text2D extends Model2D
     TextGlyphs2D - Text built from a TextAtlas's glyphs: one quad per
     character, in one mesh, drawn in one call. setText() only rebuilds that
     mesh, so it's cheap to change every frame (a timer, a score). Every
-    TextGlyphs2D on the same TextAtlas shares its Material, so Batcher
+    TextGlyphs2D on the same TextAtlas shares its Material, so RenderBatcher
     draws them one after another with a single bind.
 
     Like Text2D: sizes and positions are in design units, the glyphs are

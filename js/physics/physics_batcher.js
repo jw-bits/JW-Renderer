@@ -3,7 +3,7 @@
 /*
     PhysicsBatcher - The simulation: steps every PhysicsEntity's body at a
     fixed rate, then writes where each one is back to its Entity. It drives
-    physics the way the Batcher drives drawing (docs/physics_plan.md), and
+    physics the way the RenderBatcher drives drawing (docs/physics_plan.md), and
     there's one per app session.
 
     Ported from Planck.js 1.5.1 (MIT, Copyright (c) Erin Catto, Ali Shakiba),
@@ -804,13 +804,13 @@ class PhysicsBatcher
                         line along the normal (from A to B)
             boxes       false by default: the broad-phase's fat boxes, grey
         Returns how many lines, or -1 (with a console.error) if batcher isn't a
-        Batcher or the line model can't be built (it needs WGLV.init()).
+        RenderBatcher or the line model can't be built (it needs WGLV.init()).
     */
     submitDebug(batcher, layer = 0, options = null)
     {
-        if ((batcher instanceof Batcher) === false)
+        if ((batcher instanceof RenderBatcher) === false)
         {
-            console.error("PhysicsBatcher.submitDebug() needs a Batcher");
+            console.error("PhysicsBatcher.submitDebug() needs a RenderBatcher");
                 return -1;
         }
 

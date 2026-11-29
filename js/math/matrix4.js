@@ -47,7 +47,7 @@ class Matrix4
     // Sets all elements to zero
 	zero()
     {
-        for (const i = 0; i < 16; ++i)
+        for (let i = 0; i < 16; ++i)
             this.m[i] = 0.0;
     } 
 

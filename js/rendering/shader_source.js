@@ -480,7 +480,7 @@ const SpriteShaderSource = {
 
 /*
     Instanced Rect2D: draws many Rect2Ds that share a material in one draw call
-    (see Batcher), and Sprites too. Same math as Rect2DShaderSource /
+    (see RenderBatcher), and Sprites too. Same math as Rect2DShaderSource /
     SpriteShaderSource, but the per-rect values come from instance attributes
     instead of uniforms.
 
@@ -540,7 +540,7 @@ const Rect2DInstancedShaderSource = {
 
 /*
     Lit instanced Rect2D: Rect2DInstancedShaderSource lit like
-    LitRect2DShaderSource, for Batcher's lit layers. Same instance
+    LitRect2DShaderSource, for RenderBatcher's lit layers. Same instance
     attributes and locations, so it draws with the same mesh. The lights come
     from the Lights block (a LightSet, lighting.js).
 */

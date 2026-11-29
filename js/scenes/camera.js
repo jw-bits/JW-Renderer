@@ -26,7 +26,7 @@
 
         // Each frame
         camera.update(dt);                 // Follow, bounds and shake
-        batcher.setCamera(camera);         // Layers that follow the camera draw through it (see Batcher)
+        batcher.setCamera(camera);         // Layers that follow the camera draw through it (see RenderBatcher)
 
         // A tap on the world
         const world = camera.screenToWorld(InputManager.getPosition());

@@ -2,7 +2,7 @@
 
 /*
     SpineSkeletonDebug - Draws a SpineSkeleton's bones and attachment outlines
-    as lines, through a Batcher: for checking poses before (or alongside) its
+    as lines, through a RenderBatcher: for checking poses before (or alongside) its
     images. Engine code, not a port (Spine's own is spine-webgl's
     SkeletonDebugRenderer).
 

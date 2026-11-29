@@ -394,7 +394,7 @@ class FullscreenPass
         gl.bindVertexArray(null);
 
         if (viewport !== null)
-            RenderTargets.bindCurrent();
+            RenderTargetStack.bindCurrent();
     }
 
     // Draws texture over the viewport (or viewport, a pixel rect), times color (premultiplied; white by default)
@@ -555,19 +555,19 @@ class BlurEffect extends PostEffect
         for (let i = 0; i < iterations; ++i)
         {
             // Across, from src into a; then up, from a into b
-            RenderTargets.push(a);
+            RenderTargetStack.push(a);
             shader.bind();
             FullscreenPass.bindTexture(0, src);
             gl.uniform2f(step, radius / src.getWidth(), 0.0);
             FullscreenPass.draw(BlendMode.kNone);
-            RenderTargets.pop();
+            RenderTargetStack.pop();
 
-            RenderTargets.push(b);
+            RenderTargetStack.push(b);
             shader.bind();
             FullscreenPass.bindTexture(0, a.getTexture());
             gl.uniform2f(step, 0.0, radius / height);
             FullscreenPass.draw(BlendMode.kNone);
-            RenderTargets.pop();
+            RenderTargetStack.pop();
 
             src = b.getTexture();
         }
@@ -654,12 +654,12 @@ class BloomEffect extends PostEffect
         if (half === null)
             return FullscreenPass.copy(source, blendMode, color, viewport);
 
-        RenderTargets.push(half);
+        RenderTargetStack.push(half);
         bright.bind();
         FullscreenPass.bindTexture(0, source);
         gl.uniform2f(FullscreenPass.getUniform(bright, "u_threshold"), this.#threshold, this.#knee);
         FullscreenPass.draw(BlendMode.kNone);
-        RenderTargets.pop();
+        RenderTargetStack.pop();
 
         // ...blurred at quarter size...
         const glow = BlurEffect.blurToTarget(half.getTexture(), Math.max(1, Math.round(half.getWidth() / 2)),
@@ -842,7 +842,7 @@ class ScreenEffect extends PostEffect
     without changing its size doesn't remake the target. setOpacity() fades
     the result.
 
-    Batcher.setLayerPost() runs a chain around a range of layers.
+    RenderBatcher.setLayerPost() runs a chain around a range of layers.
 */
 class PostChain
 {
@@ -933,7 +933,7 @@ class PostChain
     /*
         What begin() clears the target to when it's given no color: transparent (the
         default), or e.g. the background color, so effects like the vignette and
-        scanlines cover the background too (Batcher.setLayerPost() uses it).
+        scanlines cover the background too (RenderBatcher.setLayerPost() uses it).
     */
     setClearColor(color) { this.#clearColor.set(color); }
     getClearColor() { return this.#clearColor; }
@@ -980,7 +980,7 @@ class PostChain
                 return false;
         }
 
-        if (this.#fitTarget() === false || RenderTargets.push(this.#target, clearColor ?? this.#clearColor) === false)
+        if (this.#fitTarget() === false || RenderTargetStack.push(this.#target, clearColor ?? this.#clearColor) === false)
             return false;
 
         this.#isActive = true;
@@ -997,7 +997,7 @@ class PostChain
         }
 
         this.#isActive = false;
-        RenderTargets.pop();
+        RenderTargetStack.pop();
 
         // The result goes straight onto the surface: no camera (or its viewport's clipping)
         this.#camera = ClipSpace.getCamera();
@@ -1016,9 +1016,9 @@ class PostChain
             if (temp === null)
                 break;
 
-            RenderTargets.push(temp);
+            RenderTargetStack.push(temp);
             enabled[i].apply(source, BlendMode.kNone, Vector4.kWhite, null);
-            RenderTargets.pop();
+            RenderTargetStack.pop();
 
             source = temp.getTexture();
             temps.push(temp);

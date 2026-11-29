@@ -21,7 +21,7 @@
 
     Order: update(), render() and submit() go through the roots in the order
     they were added. A layer only decides where a root's tree is drawn (see
-    Batcher), not when it's updated.
+    RenderBatcher), not when it's updated.
 
     Changes during a pass: add(), remove(), setLayer() and clear() made while
     update(), render() or submit() is running (from an Entity's update(), say,
@@ -55,7 +55,7 @@ class Scene
 
     /*
         Adds entity (an Entity with no parent) at the end of the list, drawn on layer
-        (Batcher.kMinLayer - kMaxLayer). Returns false (changing nothing) if entity
+        (RenderBatcher.kMinLayer - kMaxLayer). Returns false (changing nothing) if entity
         isn't an Entity, has a parent or is already in the list, or layer isn't valid.
         During a pass it happens when the pass ends (see the top of this file).
     */
@@ -75,7 +75,7 @@ class Scene
 
         if (Scene.#isLayer(layer) === false)
         {
-            console.error(`Scene.add(): layer must be ${Batcher.kMinLayer} - ${Batcher.kMaxLayer}`);
+            console.error(`Scene.add(): layer must be ${RenderBatcher.kMinLayer} - ${RenderBatcher.kMaxLayer}`);
                 return false;
         }
 
@@ -144,7 +144,7 @@ class Scene
     {
         if (Scene.#isLayer(layer) === false)
         {
-            console.error(`Scene.setLayer(): layer must be ${Batcher.kMinLayer} - ${Batcher.kMaxLayer}`);
+            console.error(`Scene.setLayer(): layer must be ${RenderBatcher.kMinLayer} - ${RenderBatcher.kMaxLayer}`);
                 return false;
         }
 
@@ -240,12 +240,12 @@ class Scene
         }
     }
 
-    // Each root's submit(batcher, layer), with its own layer, in the order added. Returns false (submitting nothing) if batcher isn't a Batcher.
+    // Each root's submit(batcher, layer), with its own layer, in the order added. Returns false (submitting nothing) if batcher isn't a RenderBatcher.
     submit(batcher)
     {
-        if ((batcher instanceof Batcher) === false)
+        if ((batcher instanceof RenderBatcher) === false)
         {
-            console.error("Scene.submit() needs a Batcher");
+            console.error("Scene.submit() needs a RenderBatcher");
                 return false;
         }
 
@@ -271,7 +271,7 @@ class Scene
 
     static #isLayer(layer)
     {
-        return (Number.isInteger(layer) === true && layer >= Batcher.kMinLayer && layer <= Batcher.kMaxLayer);
+        return (Number.isInteger(layer) === true && layer >= RenderBatcher.kMinLayer && layer <= RenderBatcher.kMaxLayer);
     }
 
     #indexOf(entity)

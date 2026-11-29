@@ -458,7 +458,7 @@ class Button
     }
 
     /*
-        Queues it on a Batcher: the outline and background on layer, the
+        Queues it on a RenderBatcher: the outline and background on layer, the
         icon and text on contentLayer, one above by default. Returns false if not
         loaded.
     */

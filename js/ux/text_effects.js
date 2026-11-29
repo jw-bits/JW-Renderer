@@ -137,7 +137,7 @@ class BaseTextEffect
         this.#glyphs.setGlyphColors(null);
     }
 
-    // Queues the text (and its shadow, behind it) on a Batcher layer
+    // Queues the text (and its shadow, behind it) on a RenderBatcher layer
     submit(batcher, layer) { this.#draw((model, transform, color) => batcher.submit(model, transform, layer, null, color)); }
 
     // Draws the text (and its shadow, first) right away
@@ -655,7 +655,7 @@ class EaseTextEffect extends BaseTextEffect
 
     Directions: kLeft, kRight, kUp, kDown.
 
-    Drawing outside the view is clipped (ClipSpace.pushClipRect(), in screen
+    Drawing outside the view is clipped (ClipRectStack.push(), in screen
     design units, so put it on a layer that ignores the camera). With a
     batcher, it goes on its layer with submitDrawable(), so it's drawn after
     that layer's models. Until set() is called the text is drawn as it is.
@@ -677,7 +677,7 @@ class ScrollTextEffect extends BaseTextEffect
     #gap;         // Design units between the text's end and its start coming round
     #pos;         // How far it has scrolled, design units, kept within one wrap
     #viewRect;    // Vector4 (x, y, width, height), from getView()
-    #clippedDraw; // Given to Batcher.submitDrawable()
+    #clippedDraw; // Given to RenderBatcher.submitDrawable()
     #offsets;     // Float32Array: x, y per glyph
 
     // _glyphs is a TextGlyphs2D
@@ -766,7 +766,7 @@ class ScrollTextEffect extends BaseTextEffect
         return this.#viewRect;
     }
 
-    // Queues the text on a Batcher layer, with submitDrawable() so it can be clipped to its view
+    // Queues the text on a RenderBatcher layer, with submitDrawable() so it can be clipped to its view
     submit(batcher, layer)
     {
         if (this.#isSet() === false)
@@ -790,11 +790,11 @@ class ScrollTextEffect extends BaseTextEffect
 
         const v = this.getView();
 
-        if (ClipSpace.pushClipRect(v.x, v.y, v.z, v.w) === false)
+        if (ClipRectStack.push(v.x, v.y, v.z, v.w) === false)
             return;
 
         super.render();
-        ClipSpace.popClipRect();
+        ClipRectStack.pop();
     }
 
     _onUpdate(dt)

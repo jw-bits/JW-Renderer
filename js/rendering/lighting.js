@@ -34,7 +34,7 @@
         // Each frame, after moving lights and before drawing
         lights.apply();
 
-    Lit layers: Batcher.setLayerLit(layer, true) lights every
+    Lit layers: RenderBatcher.setLayerLit(layer, true) lights every
     instanced model (Rect2D, Sprite, Text2D) on that layer, still batched.
     They keep their usual Materials; a Material with a second texture uses
     it as the normal map there. Every lit shader, the batcher's included,
@@ -341,7 +341,7 @@ class LightSet
     // The lit shader with a texture (unit 0) and a normal map (unit 1) (null if it can't be built)
     static getNormalMapShader() { return ShaderManager.get(LitNormalMapRect2DShaderSource); }
 
-    // Batcher's lit instanced shaders, one texture or with a normal map (null if it can't be built)
+    // RenderBatcher's lit instanced shaders, one texture or with a normal map (null if it can't be built)
     static getInstancedShader() { return ShaderManager.get(LitRect2DInstancedShaderSource); }
     static getInstancedNormalMapShader() { return ShaderManager.get(LitNormalMapRect2DInstancedShaderSource); }
 

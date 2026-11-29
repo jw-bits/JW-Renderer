@@ -5,10 +5,10 @@
     effects (post_effects.js), cached UI, transitions, minimaps and the like.
 
         RenderTarget       A framebuffer with a RenderTexture (textures.js), sized in pixels or to the view
-        RenderTargets      The stack of targets being drawn into (static)
+        RenderTargetStack      The stack of targets being drawn into (static)
         RenderTargetPool   Temporary targets, lent out and taken back each frame (static)
 
-    CachedLayer (batching.js) is built on them: something drawn once into a
+    CachedLayer (render_batcher.js) is built on them: something drawn once into a
     target, then shown as one textured rect.
 
     Usage:
@@ -17,15 +17,15 @@
         minimap.setDesignRect(0, 0, 1024, 1024);      // What it shows, in design units: 4 design units per pixel
 
         // Each frame
-        RenderTargets.push(minimap);                  // Cleared to transparent; draws go into it
+        RenderTargetStack.push(minimap);                  // Cleared to transparent; draws go into it
         ClipSpace.setCamera(worldCamera);             // Optional: cameras and clip rects work in a target too
         batcher.render();
-        RenderTargets.pop();                          // Back to the screen (or the target under it)
+        RenderTargetStack.pop();                          // Back to the screen (or the target under it)
 
         mapRect.load(minimapMaterial, 200, 200);      // Material on Rect2D's shader with [minimap.getTexture()],
                                                       // BlendMode.kPremultiplied (see below)
 
-    Surfaces: drawing goes to the top of the RenderTargets stack, or the canvas
+    Surfaces: drawing goes to the top of the RenderTargetStack stack, or the canvas
     when it's empty. Each surface has a design area: the whole design
     resolution for the canvas and view-sized targets, the target's design rect
     otherwise. ClipSpace maps that area onto the surface's pixels, so models,
@@ -65,10 +65,10 @@
                   kRGBA8 without it (see getFormat()).
         samples   Multisampling (MSAA) for smooth edges like the canvas's: 0 (default) or
                   e.g. 4, capped at what the GPU supports for the format (see getSamples()).
-                  Resolved into the texture by RenderTargets.pop().
+                  Resolved into the texture by RenderTargetStack.pop().
         stencil   true for a stencil buffer (cleared on push()).
 
-    The target is drawn into through RenderTargets.push() / pop(), and drawn
+    The target is drawn into through RenderTargetStack.push() / pop(), and drawn
     from through getTexture().
 */
 class RenderTarget
@@ -176,7 +176,7 @@ class RenderTarget
 
     /*
         A kView target follows the view's pixel size: remakes it at the new size if the
-        view has changed. Returns true if it did (the contents are lost). RenderTargets.push()
+        view has changed. Returns true if it did (the contents are lost). RenderTargetStack.push()
         calls it.
     */
     fitToView()
@@ -243,7 +243,7 @@ class RenderTarget
     getMemoryBytes() { return this.#bytesUsed; }
 
     /*
-        For RenderTargets: points drawing at this target (its multisampled buffer if it
+        For RenderTargetStack: points drawing at this target (its multisampled buffer if it
         has one) and sets the GL viewport to all of it.
     */
     bind()
@@ -255,7 +255,7 @@ class RenderTarget
     }
 
     /*
-        For RenderTargets.pop(): resolves multisampling into the texture, and tells the
+        For RenderTargetStack.pop(): resolves multisampling into the texture, and tells the
         GPU the multisampled and stencil buffers can be thrown away rather than saved.
         Leaves the read and draw framebuffers changed; the caller binds what's next.
     */
@@ -314,7 +314,7 @@ class RenderTarget
         gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.#fbo);
         gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
 
-        RenderTargets.bindCurrent();
+        RenderTargetStack.bindCurrent();
         RenderState.setScissor(scissor);
             return true;
     }
@@ -401,7 +401,7 @@ class RenderTarget
             this.#build(width, height, false);
         }
 
-        RenderTargets.bindCurrent(); // Making it changed the framebuffer binding
+        RenderTargetStack.bindCurrent(); // Making it changed the framebuffer binding
 
         if (this.#fbo === null)
         {
@@ -582,35 +582,36 @@ class RenderTarget
 }
 
 /*
-    RenderTargets - The stack of RenderTargets being drawn into. Drawing goes to
-    the top one, or the canvas when the stack is empty.
+    RenderTargetStack - The stack of RenderTargetStack being drawn into. Drawing
+    goes to the top one, or the canvas when the stack is empty.
 
-        RenderTargets.push(target);          // Cleared to transparent (or clearColor), no camera, no clip rects
+        RenderTargetStack.push(target);      // Cleared to transparent (or clearColor), no camera, no clip rects
         ...draw...
-        RenderTargets.pop();                 // Resolved; back to what was there, with its camera and clip rects
+        RenderTargetStack.pop();             // Resolved; back to what was there, with its camera and clip rects
 
     push(target, null) keeps the target's contents instead of clearing them
     (slower on phones; see the top of this file). Pushes nest. ClipSpace.beginFrame()
-    calls beginFrame(), which reports and pops any target left pushed.
+    calls beginFrame(), which reports and pops any target left pushed. The
+    stack itself is a RenderStack (render_utils.js), as ClipRectStack's is.
 */
-class RenderTargets
+class RenderTargetStack
 {
     static kClear = new Vector4(0, 0, 0, 0); // Transparent
 
-    static #stack = []; // { target, clipState }
+    static #stack = new RenderStack("RenderTargetStack", "target"); // { target, clipState }
 
     // Draws into target from now on. Returns false (changing nothing) if it isn't a loaded RenderTarget.
-    static push(target, clearColor = RenderTargets.kClear)
+    static push(target, clearColor = RenderTargetStack.kClear)
     {
         if ((target instanceof RenderTarget) === false || target.isLoaded() === false)
         {
-            console.error("RenderTargets.push() needs a loaded RenderTarget");
+            console.error("RenderTargetStack.push() needs a loaded RenderTarget");
                 return false;
         }
 
-        if (RenderTargets.#stack.some((e) => e.target === target) === true)
+        if (RenderTargetStack.#stack.some((e) => e.target === target) === true)
         {
-            console.error("RenderTargets.push(): the target is already being drawn into");
+            console.error("RenderTargetStack.push(): the target is already being drawn into");
                 return false;
         }
 
@@ -619,7 +620,7 @@ class RenderTargets
         const gl = WGLV.context;
         const clipState = ClipSpace.saveState();
 
-        RenderTargets.#stack.push({ target: target, clipState: clipState });
+        RenderTargetStack.#stack.push({ target: target, clipState: clipState });
         target.bind();
 
         if (clearColor !== null)
@@ -644,16 +645,13 @@ class RenderTargets
     // Finishes the top target and draws where it did before. Returns false if nothing was pushed.
     static pop()
     {
-        if (RenderTargets.#stack.length === 0)
-        {
-            console.error("RenderTargets.pop() without a push()");
-                return false;
-        }
+        const entry = RenderTargetStack.#stack.pop();
 
-        const entry = RenderTargets.#stack.pop();
+        if (entry === undefined)
+            return false; // Nothing pushed (RenderStack reported it)
 
         entry.target.resolve();
-        RenderTargets.bindCurrent();
+        RenderTargetStack.bindCurrent();
         ClipSpace.restoreState(entry.clipState);
             return true;
     }
@@ -661,16 +659,16 @@ class RenderTargets
     // The target being drawn into, or null for the canvas
     static getCurrent()
     {
-        const s = RenderTargets.#stack;
-            return (s.length > 0) ? s[s.length - 1].target : null;
+        const top = RenderTargetStack.#stack.getTop();
+            return (top !== null) ? top.target : null;
     }
 
-    static getDepth() { return RenderTargets.#stack.length; }
+    static getDepth() { return RenderTargetStack.#stack.getDepth(); }
 
     // Binds the current surface again (the top target, or the canvas's view), e.g. after GL calls that changed it
     static bindCurrent()
     {
-        const target = RenderTargets.getCurrent();
+        const target = RenderTargetStack.getCurrent();
 
         if (target !== null)
             target.bind();
@@ -681,12 +679,10 @@ class RenderTargets
     // Called by ClipSpace.beginFrame(): pops anything left pushed (an error), and lets RenderTargetPool tidy up
     static beginFrame()
     {
-        if (RenderTargets.#stack.length > 0)
+        if (RenderTargetStack.#stack.reportLeftPushed() > 0)
         {
-            console.error(`RenderTargets.beginFrame(): ${RenderTargets.#stack.length} target(s) were never popped`);
-
-            while (RenderTargets.#stack.length > 0)
-                RenderTargets.pop();
+            while (RenderTargetStack.#stack.getDepth() > 0)
+                RenderTargetStack.pop();
         }
 
         RenderTargetPool.beginFrame();
@@ -751,7 +747,7 @@ class RenderTargetPool
     // Targets in the pool, borrowed or not
     static getCount() { return RenderTargetPool.#entries.length; }
 
-    // Called by RenderTargets.beginFrame()
+    // Called by RenderTargetStack.beginFrame()
     static beginFrame()
     {
         ++RenderTargetPool.#frame;

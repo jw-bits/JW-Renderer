@@ -16,7 +16,7 @@
     images), with SpineSkeletonDebug lines over them: bones in red, paths,
     bounding boxes and clipping polygons in green (see js/spine). The tank
     shows multiply blending (its shadow), the owl and spineboy additive.
-    Each skeleton has its own Camera2D and Batcher (drawn from the main one):
+    Each skeleton has its own Camera2D and RenderBatcher (drawn from the main one):
     the camera's viewport is its slot, which also clips it, and its position
     and zoom fit the whole animation. The tank's camera follows tankRoot, as
     Spine's own demo does, so the ground and rock scroll past under it. B
@@ -25,7 +25,7 @@
 
     Spine stress (page 5): 40 spineboys running in a grid 4 views wide,
     with a camera panning across and back. Its batcher culls the ones out
-    of view (Batcher.setLayerCulled(), by a box fitted over the run with
+    of view (RenderBatcher.setLayerCulled(), by a box fitted over the run with
     Skeleton2D.setCullBounds()); its label shows how many were drawn and
     culled and the ms its batcher's render() took. C turns culling on and
     off while page 5 is shown, to compare (the HUD's Culled line says so).
@@ -67,11 +67,11 @@
                        they were already bound: every batcher's (see BatchBinder), plus Skeleton2D's
                        own Material.bind() calls, which are all sent
     Shown only on the pages that use them:
-        Targets        RenderTargets loaded and their GPU memory, and how many are RenderTargetPool's;
+        Targets        RenderTargetStack loaded and their GPU memory, and how many are RenderTargetPool's;
                        shown once the page has drawn into a target or borrowed one from the pool
         Bones          The bones of the Skeleton2Ds drawn (culled ones not); B toggles the
                        debug lines on the Spine page
-        Culled         Models the batchers culled (Batcher.setLayerCulled()); shown once the page
+        Culled         Models the batchers culled (RenderBatcher.setLayerCulled()); shown once the page
                        has set a layer's culling. C toggles it on the stress page.
     The HUD has as many lines as the page shown needs.
 
@@ -79,7 +79,7 @@
     Material.prototype.bind, BatchBinder.prototype.bindMaterial,
     Model2D.prototype.draw, Skeleton2D.prototype's draw and _fillStream, the Skeleton2D
     batch drawer's end, Particles2D.prototype.render,
-    RenderTargets.push, RenderTargetPool.acquire and Batcher.prototype's
+    RenderTargetStack.push, RenderTargetPool.acquire and RenderBatcher.prototype's
     setLayerCulled and render; the batchers' Binds come from their own counts.
 
     Overdraw: the context is created with a stencil buffer. Twice a second the
@@ -353,6 +353,9 @@ let gHud = null; // The metrics window, a Label, built in buildHud()
 // *** App ***
 
 window.onload = () => {
+    if (checkPlatform() === false)
+        return; // Too old a browser, or no WebGL2: the page says why
+
     // A stencil buffer for counting overdraw; otherwise WGLV's defaults
     const attributes = { antialias: true, depth: false, stencil: true, premultipliedAlpha: true, alpha: true };
 
@@ -374,6 +377,127 @@ window.onload = () => {
 };
 
 window.onresize = () => WGLV.resizeToWindow();
+
+/*
+    Whether this browser can run the engine: it must parse the engine's newest
+    syntax (class static blocks and private methods: iOS / iPadOS 16.4, Chrome
+    94, Samsung Internet 17) and have WebGL2. If not, shows why over the page,
+    with the OS and browser read from the user agent, and returns false.
+
+    A browser too old to parse an engine file skips that file (render_defines.js
+    holds the static blocks), so this test compiles the syntax itself and also
+    looks for a class from that file. It can only run where this file parses,
+    which takes async functions, ?. and ?? (iOS 13.4, Chrome 80); older still,
+    the page just stays blank.
+*/
+function checkPlatform()
+{
+    const problems = [];
+    const canParse = (source) =>
+    {
+        try
+        {
+            new Function(source);
+                return true;
+        }
+        catch (err)
+        {
+            return false;
+        }
+    };
+
+    if (canParse("class A { static { } #m() { } }") === false || typeof RenderAttributes === "undefined")
+        problems.push("This browser is too old for the engine's JavaScript. It needs iOS / iPadOS 16.4 or later, Chrome 94 or later, or Samsung Internet 17 or later.");
+
+    // A throwaway WebGL2 context, given back at once
+    const gl = document.createElement("canvas").getContext("webgl2");
+
+    if (gl === null)
+        problems.push("WebGL2 isn't available: the device's GPU or browser doesn't support it, or it's turned off.");
+    else
+        gl.getExtension("WEBGL_lose_context")?.loseContext();
+
+    const platform = describePlatform();
+
+    if (problems.length === 0)
+    {
+        console.info(`Platform: ${platform}`);
+            return true;
+    }
+
+    console.error(`This device can't run the engine (${platform}): ${problems.join(" ")}`);
+
+    const panel = document.createElement("div");
+    // Older properties only (no inset or flex gap), so it lays out on the browsers it's shown to
+    panel.style.cssText = "position: fixed; top: 0; right: 0; bottom: 0; left: 0; display: flex; flex-direction: column; justify-content: center; align-items: center; " +
+                          "padding: 24px; background: #1e2128; color: #eceef2; font: 18px sans-serif; text-align: center; z-index: 10;";
+
+    for (const line of [`Can't run on this device (${platform})`, ...problems])
+    {
+        const p = document.createElement("p");
+        p.style.margin = "6px 0";
+        p.style.maxWidth = "640px";
+        p.textContent = line;
+        panel.appendChild(p);
+    }
+
+    document.body.appendChild(panel);
+        return false;
+}
+
+/*
+    "OS version, browser version", read from the user agent, for messages and the
+    console. Rough by nature: an iPad reports itself as a Mac (iPadOS 13 on), so
+    it's told apart by its touch points and its version is Safari's; and Chrome on
+    Android freezes the Android version (it reads 10 from Chrome 110 on).
+*/
+function describePlatform()
+{
+    const ua = navigator.userAgent;
+    let os = "unknown OS";
+    let browser = "unknown browser";
+
+    const ios = /\b(iPhone|iPad|iPod)\b.*? OS (\d+)_(\d+)/.exec(ua);
+    const android = /Android (\d+(?:\.\d+)?)/.exec(ua);
+
+    if (ios !== null)
+        os = `${(ios[1] === "iPad") ? "iPadOS" : "iOS"} ${ios[2]}.${ios[3]}`;
+    else if (/Macintosh/.test(ua) === true && navigator.maxTouchPoints > 1)
+        os = "iPadOS";
+    else if (android !== null)
+        os = `Android ${android[1]}`;
+    else if (/CrOS/.test(ua) === true)
+        os = "ChromeOS";
+    else if (/Windows/.test(ua) === true)
+        os = "Windows";
+    else if (/Mac OS X/.test(ua) === true)
+        os = "macOS";
+    else if (/Linux/.test(ua) === true)
+        os = "Linux";
+
+    const samsung = /SamsungBrowser\/(\d+(?:\.\d+)?)/.exec(ua);
+    const edge = /(?:Edg|EdgiOS|EdgA)\/(\d+)/.exec(ua);
+    const firefox = /(?:Firefox|FxiOS)\/(\d+)/.exec(ua);
+    const chrome = /(?:Chrome|CriOS)\/(\d+)/.exec(ua);
+    const safari = /Version\/(\d+(?:\.\d+)?).*Safari/.exec(ua);
+
+    if (samsung !== null)
+        browser = `Samsung Internet ${samsung[1]}`;
+    else if (edge !== null)
+        browser = `Edge ${edge[1]}`;
+    else if (firefox !== null)
+        browser = `Firefox ${firefox[1]}`;
+    else if (chrome !== null)
+        browser = `Chrome ${chrome[1]}`;
+    else if (safari !== null)
+        browser = `Safari ${safari[1]}`;
+
+    // On iOS / iPadOS every browser is WebKit, so the engine's limits are the OS's
+    if (os.startsWith("iOS") === true || os.startsWith("iPadOS") === true)
+        browser += " (WebKit)";
+
+    return `${os}, ${browser}`;
+}
 
 // P pauses and resumes the page cycle, O toggles the overdraw measuring, B the Spine debug lines and C Spine stress's culling (each on its page)
 window.addEventListener("keydown", (e) => {
@@ -423,7 +547,7 @@ function appSetup()
 async function loadAssets()
 {
     FontManager.setDefaultFamily("'Segoe UI', Arial, sans-serif");
-    gBatcher = new Batcher();
+    gBatcher = new RenderBatcher();
     gBatcher.setLayerLit(Layers.kLit, true);
 
     // Build every shader the test draws with now, so none compiles mid-frame (e.g. when page 2 first shows)
@@ -1013,7 +1137,7 @@ function makeLitItem(label, model, lights, dotTexture, rocks)
     through a camera the keys move, its viewport the item's slot: A / D pan left /
     right, W / S zoom in / out, E shakes it (adds trauma, with a little rotation
     shake), only while its page is showing.
-    It has its own Batcher with the camera: layer 0 ignores the camera (the
+    It has its own RenderBatcher with the camera: layer 0 ignores the camera (the
     frame, in screen units), layers 1 and 2 follow it. The pointer, over the
     viewport, is turned into world units (screenToWorld()) and marked with a dot
     in the world, so the dot should sit right under it however the camera moves.
@@ -1028,7 +1152,7 @@ function makeCameraItem(world, dotTexture)
     let camera = new Camera2D();
     camera.setPosition(worldCenter, worldCenter);
     camera.setShakeLimits(camera.getShakeMaxOffset(), CAMERA_SHAKE_ROTATION);
-    let batcher = new Batcher();
+    let batcher = new RenderBatcher();
     batcher.setCamera(camera);
     batcher.setLayerFollowsCamera(0, false);
 
@@ -1165,7 +1289,7 @@ function makePostItem(label, effect, format, update, draw)
 
     chain.addEffect(effect);
 
-    let batcher = new Batcher();
+    let batcher = new RenderBatcher();
     let center = new Vector2();
 
     const drawable = {
@@ -1304,7 +1428,7 @@ function makeMinimapItem(world, camera)
 
     target.setDesignRect(0, 0, world.size, world.size);
 
-    let batcher = new Batcher();
+    let batcher = new RenderBatcher();
 
     let view = new Rect2D(); // 1 x 1, scaled to the camera's view each frame
     view.load(white, 1, 1);
@@ -1329,7 +1453,7 @@ function makeMinimapItem(world, camera)
                 return;
 
             // The world into the target...
-            RenderTargets.push(target);
+            RenderTargetStack.push(target);
             world.submit(batcher, 0);
 
             camera.getWorldBounds(bounds);
@@ -1337,7 +1461,7 @@ function makeMinimapItem(world, camera)
             batcher.submit(view, viewAt, 1, null, viewColor);
 
             batcher.render();
-            RenderTargets.pop();
+            RenderTargetStack.pop();
 
             // ...then the target onto the screen
             border.render(mapAt, null, Colors.kLabel);
@@ -1363,7 +1487,7 @@ function makeCachedItem()
     const height = CACHE_ROWS * CACHE_CELL.y;
 
     let cache = new CachedLayer();
-    let batcher = new Batcher();
+    let batcher = new RenderBatcher();
     let origin = new Vector2();
     let timer = 0.0;
 
@@ -1412,7 +1536,7 @@ function makeCachedItem()
     One Spine sample skeleton (see SPINE_ITEMS), drawn by a Skeleton2D with SpineSkeletonDebug
     lines over it (while gSpineLines), its animation looping (SpineAnimation.apply() from the setup
     pose each frame).
-    It has its own Camera2D and Batcher, drawn from the main batcher as a drawable: the camera's
+    It has its own Camera2D and RenderBatcher, drawn from the main batcher as a drawable: the camera's
     viewport is SPINE_CLIP centered in its slot (so it's clipped there), and its position and zoom
     fit everything the whole animation reaches into SPINE_VIEW; the skeleton stays at its origin at
     scale 1. A followed bone (s.follow) is held in place while fitting; when playing, the camera
@@ -1446,7 +1570,7 @@ function makeSpineItem(s, data, debug)
     let time = 0.0;
 
     let camera = new Camera2D();
-    let batcher = new Batcher();
+    let batcher = new RenderBatcher();
     batcher.setCamera(camera); // Both layers follow it: 0 the images, 1 the lines over them
 
     const drawable = { render: () => batcher.render() };
@@ -1598,8 +1722,8 @@ function makeSpineItem(s, data, debug)
 /*
     Spine stress: SPINE_STRESS_COLS x SPINE_STRESS_ROWS Skeleton2Ds of one skeleton (spineboy), each
     playing SPINE_STRESS_ANIMATION from a different time, in a grid SPINE_STRESS_VIEWS camera views
-    wide. Like the Spine items it has its own Camera2D and Batcher, its viewport its slot; the camera
-    pans across the grid and back. The batcher culls layer 0 (Batcher.setLayerCulled()) while
+    wide. Like the Spine items it has its own Camera2D and RenderBatcher, its viewport its slot; the camera
+    pans across the grid and back. The batcher culls layer 0 (RenderBatcher.setLayerCulled()) while
     gStressCull, by a box fitted over the animation (Skeleton2D.setCullBounds()), so only the ones in
     view are streamed and drawn; every one still updates. The label shows how many were drawn and
     culled, and the average ms its batcher's render() took (the CPU side: streams, uploads, draw calls).
@@ -1613,7 +1737,7 @@ function makeSpineStressItem(data)
     let item = null;
 
     let camera = new Camera2D();
-    let batcher = new Batcher();
+    let batcher = new RenderBatcher();
     batcher.setCamera(camera);
 
     // The box over the whole animation, sampled, in skeleton units
@@ -2034,14 +2158,14 @@ function installHooks()
     };
 
     // Whether the page uses render targets (drawn into, or borrowed from the pool)
-    const targetsPush = RenderTargets.push;
+    const targetsPush = RenderTargetStack.push;
 
-    RenderTargets.push = function(...args)
+    RenderTargetStack.push = function(...args)
     {
         if (gStats.isCounting === true)
             gStats.pageUsesTargets = true;
 
-        return targetsPush.apply(RenderTargets, args);
+        return targetsPush.apply(RenderTargetStack, args);
     };
 
     const poolAcquire = RenderTargetPool.acquire;
@@ -2055,9 +2179,9 @@ function installHooks()
     };
 
     // Whether the page sets culling (on or off), and how many each batcher culled
-    const setLayerCulled = Batcher.prototype.setLayerCulled;
+    const setLayerCulled = RenderBatcher.prototype.setLayerCulled;
 
-    Batcher.prototype.setLayerCulled = function(...args)
+    RenderBatcher.prototype.setLayerCulled = function(...args)
     {
         if (gStats.isCounting === true)
             gStats.pageUsesCulling = true;
@@ -2065,9 +2189,9 @@ function installHooks()
         return setLayerCulled.apply(this, args);
     };
 
-    const batcherRender = Batcher.prototype.render;
+    const batcherRender = RenderBatcher.prototype.render;
 
-    Batcher.prototype.render = function(...args)
+    RenderBatcher.prototype.render = function(...args)
     {
         const result = batcherRender.apply(this, args);
 
