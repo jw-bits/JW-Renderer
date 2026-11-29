@@ -26,12 +26,21 @@
 
     Settings (each shape's own):
         density       Mass per square design unit, 1 by default. Changing it works the body's mass out again.
-        friction      0 or more, 0.2 by default (used from Phase 3)
-        restitution   Bounciness, 0 or more, 0 by default (used from Phase 3)
+        friction      0 or more, 0.2 by default. A contact uses sqrt(frictionA * frictionB).
+        restitution   Bounciness, 0 or more, 0 by default (1 keeps the speed). A contact
+                      uses the larger of the two. Changing either reaches the shape's
+                      contacts at once.
         sensor        Reports contacts (begin and end, with no points) without colliding,
                       and never wakes a body
         filter        category, mask and group bits (see _shouldCollide()); changing them
                       checks the shape's contacts again at the next step
+        oneWay        A one-way platform: something touching it from the oneWayDirection
+                      side lands on it; from anywhere else it passes through. Decided
+                      when a contact begins (solid if the normal from this shape to the
+                      other is within 60 degrees of the direction) and kept until the
+                      contact ends, so nothing pops up halfway through. False by default.
+        oneWayDirection  { x, y }, the side things land from, in the Entity's own space
+                      (it turns, and flips, with the Entity); up, (0, 1), by default
 
     Polygons: 3 - 12 points, in either winding, convex, with no three in a line
     and none closer together than the linear slop (PhysicsTolerances). Box2D
@@ -49,6 +58,11 @@ class PhysicsShape
     #category;
     #mask;
     #group;
+    #oneWay;
+    #oneWayX;       // oneWayDirection, unit length
+    #oneWayY;
+
+    static kOneWayCos = 0.5;    // cos(60 degrees): how close to the direction a landing's normal must be
 
     // Internal (js/physics): the PhysicsBody it's on, or null once removed
     body;
@@ -67,6 +81,9 @@ class PhysicsShape
         this.#category = PhysicsDefines.kDefaultCategory;
         this.#mask = PhysicsDefines.kDefaultMask;
         this.#group = PhysicsDefines.kDefaultGroup;
+        this.#oneWay = false;
+        this.#oneWayX = 0.0;
+        this.#oneWayY = 1.0;
         this.body = null;
     }
 
@@ -105,14 +122,32 @@ class PhysicsShape
                 return false;
         }
 
-        if (o.sensor !== undefined && typeof o.sensor !== "boolean")
+        if ((o.sensor !== undefined && typeof o.sensor !== "boolean") || (o.oneWay !== undefined && typeof o.oneWay !== "boolean"))
         {
-            console.error("PhysicsShape: sensor must be true or false");
+            console.error("PhysicsShape: sensor and oneWay must be true or false");
+                return false;
+        }
+
+        const d = o.oneWayDirection;
+
+        if (d !== undefined && (d === null || typeof d !== "object" || Number.isFinite(d.x) === false || Number.isFinite(d.y) === false || (d.x === 0.0 && d.y === 0.0)))
+        {
+            console.error("PhysicsShape: oneWayDirection must be { x, y }, finite and not (0, 0)");
                 return false;
         }
 
         const densityChanged = (o.density !== undefined && o.density !== this.#density);
+
+        // Mid-step (in a pre-solve or post-solve hook), the mass can't change
+        if (densityChanged === true && this.body?.batcher?._isLocked() === true)
+        {
+            console.error("PhysicsShape.setOptions(): density can't change inside a pre-solve or post-solve hook (the step is being solved)");
+                return false;
+        }
+
         const sensorChanged = (o.sensor !== undefined && o.sensor !== this.#isSensor);
+        const mixChanged = (o.friction !== undefined && o.friction !== this.#friction) ||
+                           (o.restitution !== undefined && o.restitution !== this.#restitution);
         const filterChanged = (o.category !== undefined && o.category !== this.#category) ||
                               (o.mask !== undefined && o.mask !== this.#mask) ||
                               (o.group !== undefined && o.group !== this.#group);
@@ -124,6 +159,14 @@ class PhysicsShape
         this.#category = o.category ?? this.#category;
         this.#mask = o.mask ?? this.#mask;
         this.#group = o.group ?? this.#group;
+        this.#oneWay = o.oneWay ?? this.#oneWay;
+
+        if (d !== undefined)
+        {
+            const length = Math.sqrt((d.x * d.x) + (d.y * d.y));
+            this.#oneWayX = d.x / length;
+            this.#oneWayY = d.y / length;
+        }
 
         if (this.body === null)
             return true;
@@ -136,6 +179,9 @@ class PhysicsShape
 
         if (filterChanged === true)
             this.body.batcher?._refilter(this);
+
+        if (mixChanged === true)
+            this.body.batcher?._remix(this);
 
         return true;
     }
@@ -150,6 +196,29 @@ class PhysicsShape
     getFriction() { return this.#friction; }
     getRestitution() { return this.#restitution; }
     isSensor() { return this.#isSensor; }
+    isOneWay() { return this.#oneWay; }
+
+    // The one-way direction as given (unit length, in the Entity's space at scale 1), into out and returned
+    getOneWayDirection(out = new Vector2()) { out.setXY(this.#oneWayX, this.#oneWayY); return out; }
+
+    /*
+        Internal (js/physics): the one-way direction in the world, into out ({ x, y })
+        and returned: through the built scale (as a normal: divided by it, so a
+        flip flips it) and the body's turn.
+    */
+    _getOneWayWorld(out)
+    {
+        const b = this.body;
+        let x = this.#oneWayX / b.builtScaleX;
+        let y = this.#oneWayY / b.builtScaleY;
+        const length = Math.sqrt((x * x) + (y * y));
+
+        x /= length;
+        y /= length;
+        out.x = (b.qc * x) - (b.qs * y);
+        out.y = (b.qs * x) + (b.qc * y);
+            return out;
+    }
     getCategory() { return this.#category; }
     getMask() { return this.#mask; }
     getGroup() { return this.#group; }
@@ -170,6 +239,15 @@ class PhysicsShape
 
     // True if point (body space) is inside it
     containsPoint(point) { return false; }
+
+    /*
+        The ray from p1 to p2 ({ x, y }, world) against it with its body at pose xf
+        ({ p, qs, qc }), as far as maxFraction of the way (Box2D's rayCast()). On a hit
+        from outside, writes out.fraction (0 - maxFraction) and out.normal (a Vector2,
+        world, unit length) and returns true; a ray starting inside misses. Polygons'
+        skins aren't counted, as in Box2D.
+    */
+    rayCast(out, p1, p2, maxFraction, xf) { return false; }
 
     // *** Internal Methods ***
 
@@ -284,6 +362,51 @@ class PhysicsCircle extends PhysicsShape
         const dy = point.y - this.center.y;
             return ((dx * dx) + (dy * dy) <= this.radius * this.radius);
     }
+
+    // CircleShape.rayCast(), in its operation order
+    rayCast(out, p1, p2, maxFraction, xf)
+    {
+        const c = this.center;
+        const px = xf.p.x + ((xf.qc * c.x) - (xf.qs * c.y));
+        const py = xf.p.y + ((xf.qs * c.x) + (xf.qc * c.y));
+        const sx = p1.x - px;
+        const sy = p1.y - py;
+        const b = ((sx * sx) + (sy * sy)) - (this.radius * this.radius);
+        const rx = p2.x - p1.x;
+        const ry = p2.y - p1.y;
+        const cr = (sx * rx) + (sy * ry);
+        const rr = (rx * rx) + (ry * ry);
+        const sigma = (cr * cr) - (rr * b);
+
+        if (sigma < 0.0 || rr < PhysicsCircle.#kEpsilon)
+            return false;
+
+        let a = -(cr + Math.sqrt(sigma));
+
+        if (0.0 <= a && a <= maxFraction * rr)
+        {
+            a /= rr;
+            out.fraction = a;
+
+            let nx = sx + (a * rx);
+            let ny = sy + (a * ry);
+            const length = Math.sqrt((nx * nx) + (ny * ny));
+
+            if (length >= PhysicsCircle.#kEpsilon)
+            {
+                const inv = 1.0 / length;
+                nx *= inv;
+                ny *= inv;
+            }
+
+            out.normal.setXY(nx, ny);
+                return true;
+        }
+
+        return false;
+    }
+
+    static #kEpsilon = 1e-9;
 }
 
 /*
@@ -551,6 +674,56 @@ class PhysicsPolygon extends PhysicsShape
         }
 
         return true;
+    }
+
+    // PolygonShape.rayCast(), in its operation order: the ray into the body's space, clipped by each edge
+    rayCast(out, p1, p2, maxFraction, xf)
+    {
+        const ax = p1.x - xf.p.x, ay = p1.y - xf.p.y;
+        const bx = p2.x - xf.p.x, by = p2.y - xf.p.y;
+        const p1x = (xf.qc * ax) + (xf.qs * ay);
+        const p1y = (-xf.qs * ax) + (xf.qc * ay);
+        const p2x = (xf.qc * bx) + (xf.qs * by);
+        const p2y = (-xf.qs * bx) + (xf.qc * by);
+        const dx = p2x - p1x;
+        const dy = p2y - p1y;
+        let lower = 0.0;
+        let upper = maxFraction;
+        let index = -1;
+
+        for (let i = 0; i < this.count; ++i)
+        {
+            const n = this.normals[i];
+            const v = this.vertices[i];
+            const numerator = (n.x * (v.x - p1x)) + (n.y * (v.y - p1y));
+            const denominator = (n.x * dx) + (n.y * dy);
+
+            if (denominator === 0.0)
+            {
+                if (numerator < 0.0)
+                    return false; // Parallel to this edge and outside it
+            }
+            else if (denominator < 0.0 && numerator < lower * denominator)
+            {
+                lower = numerator / denominator; // Entering through this edge
+                index = i;
+            }
+            else if (denominator > 0.0 && numerator < upper * denominator)
+            {
+                upper = numerator / denominator; // Leaving through it
+            }
+
+            if (upper < lower)
+                return false;
+        }
+
+        if (index < 0)
+            return false; // Started inside
+
+        const n = this.normals[index];
+        out.fraction = lower;
+        out.normal.setXY((xf.qc * n.x) - (xf.qs * n.y), (xf.qs * n.x) + (xf.qc * n.y));
+            return true;
     }
 
     // *** Internal Methods ***

@@ -55,6 +55,8 @@ class PhysicsBody
         this.gravityScale = 1.0;
         this.fixedRotation = false;
         this.awake = true;
+        this.allowSleep = true;        // False: never falls asleep by itself (Box2D's autoSleepFlag)
+        this.sleepTime = 0.0;          // Seconds it's been still (the solver's)
 
         // The batcher's
         this.prevX = x;                // The pose before the last step
@@ -73,6 +75,7 @@ class PhysicsBody
         this.isAdded = false;          // In the batcher's list (adding waits during a pass)
         this.pairs = [];               // PhysicsContactPairs it's in (the batcher's)
         this.needsSync = false;        // Placed by setPose() since its shapes' broad-phase boxes were last moved
+        this.islandFlag = false;       // The solver's island walk (PhysicsSolver)
 
         this.setPose(x, y, angle);
     }
@@ -112,9 +115,11 @@ class PhysicsBody
                      this.c.y - ((this.qs * lc.x) + (this.qc * lc.y)));
     }
 
-    // Box2D's: wakes it, or puts it to sleep (stopping it and dropping its forces)
+    // Box2D's: wakes it, or puts it to sleep (stopping it and dropping its forces); either starts its still time again
     setAwake(awake)
     {
+        this.sleepTime = 0.0;
+
         if (awake === true)
         {
             this.awake = true;

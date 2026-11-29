@@ -82,7 +82,7 @@ class PhysicsTolerances
 
         this.unitsPerMeter = u;
         this.linearSlop = PhysicsDefines.kLinearSlop * u;
-        this.linearSlopSquared = this.linearSlop * this.linearSlop;
+        this.linearSlopSquared = PhysicsDefines.kLinearSlop * u * PhysicsDefines.kLinearSlop * u; // Planck's order
         this.polygonRadius = 2.0 * this.linearSlop;    // The skin around polygons (used from Phase 2)
         this.angularSlop = PhysicsDefines.kAngularSlop;
         this.aabbExtension = PhysicsDefines.kAABBExtension * u;
@@ -91,14 +91,16 @@ class PhysicsTolerances
         this.maxLinearCorrection = PhysicsDefines.kMaxLinearCorrection * u;
         this.maxAngularCorrection = PhysicsDefines.kMaxAngularCorrection;
         this.maxTranslation = PhysicsDefines.kMaxTranslation * u;
-        this.maxTranslationSquared = this.maxTranslation * this.maxTranslation;
+        this.maxTranslationSquared = PhysicsDefines.kMaxTranslation * u * PhysicsDefines.kMaxTranslation * u; // Planck's order
         this.maxRotation = PhysicsDefines.kMaxRotation;
         this.maxRotationSquared = this.maxRotation * this.maxRotation;
         this.baumgarte = PhysicsDefines.kBaumgarte;
         this.toiBaumgarte = PhysicsDefines.kTOIBaumgarte;
         this.timeToSleep = PhysicsDefines.kTimeToSleep;
         this.linearSleepTolerance = PhysicsDefines.kLinearSleepTolerance * u;
+        this.linearSleepToleranceSquared = PhysicsDefines.kLinearSleepTolerance * u * PhysicsDefines.kLinearSleepTolerance * u; // Planck's order, to the last bit
         this.angularSleepTolerance = PhysicsDefines.kAngularSleepTolerance;
+        this.angularSleepToleranceSquared = this.angularSleepTolerance * this.angularSleepTolerance;
 
         Object.freeze(this);
     }

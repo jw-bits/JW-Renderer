@@ -1162,6 +1162,8 @@ class PhysicsBroadPhase
     #dead;         // Destroyed proxies still in the list
     #anyMoved;     // A proxy was made or fattened again since the last updatePairs()
     #tolerances;
+    #found;        // Scratch for updatePairs(): proxyA, proxyB, ...
+    #order;        // Scratch: the found pairs' sorted order
 
     constructor(tolerances)
     {
@@ -1170,6 +1172,8 @@ class PhysicsBroadPhase
         this.#dead = 0;
         this.#anyMoved = false;
         this.#tolerances = tolerances;
+        this.#found = [];
+        this.#order = [];
     }
 
     // A proxy for shape, around the box (minX, minY) - (maxX, maxY), fattened
@@ -1245,6 +1249,9 @@ class PhysicsBroadPhase
     /*
         Calls addPair(proxyA, proxyB) for each pair of overlapping boxes where one
         moved since the last call (proxyA the older), then clears the moved marks.
+        The pairs come sorted by proxyA's id, then proxyB's, as Box2D's C++
+        broad-phase sorts them: the order pairs are made in decides the order
+        they're solved in, so it mustn't depend on how the boxes happen to lie.
     */
     updatePairs(addPair)
     {
@@ -1254,6 +1261,8 @@ class PhysicsBroadPhase
         this.#anyMoved = false;
 
         const proxies = this.#proxies;
+        const found = this.#found;
+        found.length = 0;
 
         if (this.#dead > 0)
         {
@@ -1301,18 +1310,36 @@ class PhysicsBroadPhase
                 if ((a.moved === false && b.moved === false) || b.minY > a.maxY || a.minY > b.maxY)
                     continue;
 
-                if (a.shape === null || b.shape === null)
-                    continue; // Destroyed by an earlier addPair()
-
                 if (a.id < b.id)
-                    addPair(a, b);
+                    found.push(a, b);
                 else
-                    addPair(b, a);
+                    found.push(b, a);
             }
         }
 
         for (const p of proxies)
             p.moved = false;
+
+        // Sorted by (A's id, B's id); each pair is found once by the sweep
+        const n = found.length / 2;
+        const order = this.#order;
+        order.length = n;
+
+        for (let i = 0; i < n; ++i)
+            order[i] = i;
+
+        order.sort((i, j) => (found[2 * i].id - found[2 * j].id) || (found[(2 * i) + 1].id - found[(2 * j) + 1].id));
+
+        for (let k = 0; k < n; ++k)
+        {
+            const a = found[2 * order[k]];
+            const b = found[(2 * order[k]) + 1];
+
+            if (a.shape !== null && b.shape !== null)
+                addPair(a, b); // (Unless destroyed by an earlier addPair())
+        }
+
+        found.length = 0;
     }
 
     // Drops every proxy
@@ -1345,6 +1372,28 @@ class PhysicsContactPair
         this.isTouching = false;
         this.isAlive = true;        // False once dropped (the batcher takes it out of its list at the next step)
         this.needsFilter = false;   // A shape's filter changed: checked again at the next step
+        this.isEnabled = true;      // Solved this step (pre-solve, or a one-way shape, can turn it off; update() turns it on)
+        this.islandFlag = false;    // The solver's island walk
+        this.tangentSpeed = 0.0;    // Box2D's conveyor speed along the surface (pre-solve's setTangentSpeed())
+        this.friction = 0.0;        // Mixed from the shapes' (remix()); pre-solve can change it for the contact's life
+        this.restitution = 0.0;
+        this.oneWayPass = false;    // A one-way shape decided, when this pair began touching, to let the other through
+        this.remix();
+    }
+
+    // The shapes' friction and restitution mixed, as Box2D mixes them: sqrt(fA * fB), and the larger bounce
+    remix()
+    {
+        this.resetFriction();
+        this.resetRestitution();
+    }
+
+    resetFriction() { this.friction = Math.sqrt(this.shapeA.getFriction() * this.shapeB.getFriction()); }
+
+    resetRestitution()
+    {
+        const ra = this.shapeA.getRestitution(), rb = this.shapeB.getRestitution();
+        this.restitution = (ra > rb) ? ra : rb;
     }
 
     // Either shape is a sensor
@@ -1358,6 +1407,7 @@ class PhysicsContactPair
     update(tolerances)
     {
         const m = this.manifold;
+        this.isEnabled = true;
 
         if (this.isSensor() === true)
         {

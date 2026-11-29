@@ -46,6 +46,7 @@ class KeyCode
     static kSpace = "Space";
     static kTab = "Tab";
     static kBackspace = "Backspace";
+    static kDelete = "Delete";
 
     static kLeft = "ArrowLeft";
     static kRight = "ArrowRight";

@@ -75,10 +75,57 @@
     pass. Outside update(), a removal's ends go out at once. unload() makes
     none.
 
-    Phase 2: gravity, velocities, forces, damping, kinematic moves, contacts
-    and their events; bodies still pass through each other (the solver and
-    sleeping are Phase 3).
+    Solving (physics_solver.js): each step, after the pairs are checked, the
+    awake bodies are solved island by island: gravity, forces and damping,
+    then the touching pairs' pushes (friction and bounce, carried over from
+    the last step), then each body moves. Box2D's order throughout, so it
+    matches Planck.js.
+
+    Then position correction pushes overlaps apart, and an island whose
+    bodies have all been still for half a second falls asleep: it costs
+    almost nothing until something wakes it (a touch, a force with wake, a
+    teleport, a new contact). setAllowSleep(false) turns sleeping off;
+    PhysicsEntity.setAllowSleep(false) keeps one body (and its island) awake.
+
+    Solve hooks (Phase 3C): each step, each touching solid pair goes to the
+    entities' _onPreSolve() before it's solved (it can be turned off for the
+    step, or its friction, bounce or conveyor speed changed) and _onPostSolve()
+    after (with the pushes). Only entities that override them are called.
+    They run mid-step, so the world is locked during them, as Box2D's is:
+    teleports, density, fixed rotation, scale changes and adding or removing
+    shapes are refused (console.error); velocities, forces and impulses are
+    fine, and adding or removing bodies waits as usual. One-way shapes
+    (PhysicsShape's oneWay) are handled just before the pre-solve hooks.
+
+    Queries (Phase 4), at any time, sensors included unless said:
+        overlapBoxesAABB(bounds, cb)    Box2D's queryAABB(): each shape whose broad-phase
+                                        box overlaps bounds (boxes only, not outlines)
+        rayCast(p1, p2, cb)             Box2D's rayCast(): each shape hit, with the point,
+                                        normal and fraction; the callback's return clips it
+        overlapPoint(point, out, opt)   Shapes holding a point (outlines checked)
+        overlapArea(bounds, out, opt)   Shapes overlapping a rectangle (outlines checked)
+        rayCastClosest(p1, p2, out, opt)  The closest hit, as a PhysicsRayHit, or null
+        pickAt(x, y, opt)               The PhysicsEntity under a point (the last added of several)
+    The helpers' opt { mask, sensors } keeps shapes whose category shares a bit
+    with mask, and leaves sensors out unless sensors is true.
 */
+/*
+    PhysicsRayHit - What PhysicsBatcher.rayCastClosest() hit: the shape and its
+    entity, the point and the surface normal there (world), and how far along
+    the ray (0 - 1).
+*/
+class PhysicsRayHit
+{
+    constructor()
+    {
+        this.shape = null;
+        this.entity = null;
+        this.point = new Vector2();
+        this.normal = new Vector2();
+        this.fraction = 0.0;
+    }
+}
+
 class PhysicsBatcher
 {
     static #loaded = null;        // The PhysicsBatcher holding the slot, or null
@@ -128,6 +175,20 @@ class PhysicsBatcher
     #debugXfA;        // Scratch poses for submitDebug()
     #debugXfB;
     #debugWorld;
+    #solver;          // PhysicsSolver
+    #timeStep;        // PhysicsStep: this step's settings, and the ratio to the last
+    #solveContacts;   // False only in tests (_setSolveContacts())
+    #allowSleep;      // setAllowSleep()
+    #hookContact;     // The PhysicsContact handed to pre-solve and post-solve hooks
+    #locks;           // Solve hooks running (_isLocked())
+    #oneWayDir;       // Scratch { x, y }
+    #rayHit;          // Scratch for rayCast(): a shape's hit { fraction, normal }
+    #rayPoint;        // Scratch Vector2: the hit point handed to rayCast()'s callback
+    #queryLocal;      // Scratch Vector2s and boxes for the queries
+    #queryPoint;
+    #queryBounds;
+    #queryXf;
+    #pickShapes;      // Scratch array for pickAt()
 
     // unitsPerMeter: design units per meter (above 0), 100 by default; Box2D's tolerances are scaled by it
     constructor(unitsPerMeter = PhysicsDefines.kDefaultUnitsPerMeter)
@@ -169,6 +230,21 @@ class PhysicsBatcher
         this.#debugXfA = { p: new Vector2(), qs: 0.0, qc: 1.0 };
         this.#debugXfB = { p: new Vector2(), qs: 0.0, qc: 1.0 };
         this.#debugWorld = PhysicsManifold.makeWorld();
+        this.#solver = new PhysicsSolver(this.#tolerances);
+        this.#timeStep = new PhysicsStep();
+        this.#solveContacts = true;
+        this.#allowSleep = true;
+        this.#hookContact = new PhysicsContact();
+        this.#locks = 0;
+        this.#oneWayDir = { x: 0.0, y: 0.0 };
+        this.#rayHit = { fraction: 0.0, normal: new Vector2() };
+        this.#rayPoint = new Vector2();
+        this.#queryLocal = new Vector2();
+        this.#queryPoint = new Vector2();
+        this.#queryBounds = new Bounds2D();
+        this.#queryXf = { p: new Vector2(), qs: 0.0, qc: 1.0 };
+        this.#pickShapes = [];
+        this.#solver.postSolve = (pair, constraint) => this.#postSolve(pair, constraint);
     }
 
     // *** Loading ***
@@ -216,6 +292,7 @@ class PhysicsBatcher
         this.#accumulator = 0.0;
         this.#alpha = 0.0;
         this.#lastSteps = 0;
+        this.#timeStep = new PhysicsStep();
 
         this.#debugLine?.unload();
         this.#debugLine = null;
@@ -264,7 +341,7 @@ class PhysicsBatcher
 
     getMaxSteps() { return this.#maxSteps; }
 
-    // The solver's iterations per step, each 1 or more (8 and 3 by default; used from Phase 3)
+    // The solver's iterations per step, each 1 or more (8 velocity and 3 position by default)
     setIterations(velocity, position)
     {
         if (Number.isInteger(velocity) === false || velocity < 1 || Number.isInteger(position) === false || position < 1)
@@ -297,6 +374,34 @@ class PhysicsBatcher
     // Read-only; change it with setGravity()
     getGravity() { return this.#gravity; }
 
+    // Whether bodies fall asleep by themselves (true by default). Turning it off wakes every body (Box2D's setAllowSleeping()).
+    setAllowSleep(allow)
+    {
+        if (typeof allow !== "boolean")
+        {
+            console.error("PhysicsBatcher.setAllowSleep() needs true or false");
+                return false;
+        }
+
+        if (allow === this.#allowSleep)
+            return true;
+
+        this.#allowSleep = allow;
+
+        if (allow === false)
+        {
+            for (const body of this.#bodies)
+                body.setAwake(true);
+
+            for (const [, body] of this.#pending)
+                body.setAwake(true);
+        }
+
+        return true;
+    }
+
+    getAllowSleep() { return this.#allowSleep; }
+
     // *** State ***
 
     // How far (0 - 1) Entities are placed between their bodies' poses before and after the last step
@@ -313,6 +418,20 @@ class PhysicsBatcher
         for (const body of this.#bodies)
         {
             if (body.isAdded === true)
+                ++n;
+        }
+
+        return n;
+    }
+
+    // Moving (dynamic and kinematic) bodies awake, of getBodyCount()
+    getAwakeCount()
+    {
+        let n = 0;
+
+        for (const body of this.#bodies)
+        {
+            if (body.isAdded === true && body.awake === true && body.type !== PhysicsBodyType.kStatic)
                 ++n;
         }
 
@@ -377,6 +496,287 @@ class PhysicsBatcher
         return true;
     }
 
+    // *** Queries ***
+
+    /*
+        Box2D's queryAABB(): calls callback(shape) for each shape whose broad-phase
+        box (fattened, see PhysicsBroadPhase) overlaps bounds (a Bounds2D, world).
+        Only the boxes are compared, never the shapes themselves, so it finds
+        shapes near bounds too; overlapArea() checks the shapes. Return false from
+        callback to stop. Sensors are included, in no set order. Returns false
+        (calling nothing) if bounds or callback isn't valid.
+    */
+    overlapBoxesAABB(bounds, callback)
+    {
+        if (this.#checkQuery("overlapBoxesAABB", bounds, callback) === false)
+            return false;
+
+        this.#catchUp();
+
+        const proxies = this.#broadPhase.getProxies();
+        const n = proxies.length;    // Proxies callback adds aren't visited
+
+        for (let i = 0; i < n; ++i)
+        {
+            const p = proxies[i];
+
+            if (p.shape === null)
+                continue;
+
+            if (bounds.minX - p.maxX > 0.0 || bounds.minY - p.maxY > 0.0 || p.minX - bounds.maxX > 0.0 || p.minY - bounds.maxY > 0.0)
+                continue; // AABB.testOverlap()
+
+            if (callback(p.shape) === false)
+                break;
+        }
+
+        return true;
+    }
+
+    /*
+        Box2D's rayCast(): the ray from p1 to p2 ({ x, y }, world) against every
+        shape it might cross. For each one hit (from outside: a ray starting
+        inside a shape misses it), calls callback(shape, point, normal, fraction):
+        point and normal (Vector2s, world; reused, so copy them to keep them) and
+        how far along the ray (0 - 1). Sensors are included, in no set order.
+        callback's return steers the rest:
+            -1          ignore this shape, as if it weren't there
+            0           stop
+            fraction    clip the ray there (returning the hit's own fraction finds
+                        the closest hit, as rayCastClosest() does)
+            1           go on to every hit
+        Returns false (calling nothing) if p1, p2 or callback isn't valid.
+    */
+    rayCast(p1, p2, callback)
+    {
+        if (PhysicsBatcher.#isPoint(p1) === false || PhysicsBatcher.#isPoint(p2) === false || typeof callback !== "function")
+        {
+            console.error("PhysicsBatcher.rayCast() needs two points ({ x, y }, finite) and a callback");
+                return false;
+        }
+
+        this.#catchUp();
+
+        // DynamicTree.rayCast()'s culling: the segment's box, then the separating axis along the ray
+        let rx = p2.x - p1.x;
+        let ry = p2.y - p1.y;
+        const length = Math.sqrt((rx * rx) + (ry * ry));
+
+        if (length >= PhysicsBatcher.#kEpsilon)
+        {
+            const inv = 1.0 / length;
+            rx *= inv;
+            ry *= inv;
+        }
+
+        const vx = -ry, vy = rx;
+        const absVx = Math.abs(vx), absVy = Math.abs(vy);
+        const hit = this.#rayHit;
+        const point = this.#rayPoint;
+        let maxFraction = 1.0;
+        let tx = ((1.0 - maxFraction) * p1.x) + (maxFraction * p2.x);
+        let ty = ((1.0 - maxFraction) * p1.y) + (maxFraction * p2.y);
+        let minX = Math.min(p1.x, tx), minY = Math.min(p1.y, ty);
+        let maxX = Math.max(p1.x, tx), maxY = Math.max(p1.y, ty);
+
+        const proxies = this.#broadPhase.getProxies();
+        const n = proxies.length;
+
+        for (let i = 0; i < n; ++i)
+        {
+            const p = proxies[i];
+
+            if (p.shape === null)
+                continue;
+
+            if (minX - p.maxX > 0.0 || minY - p.maxY > 0.0 || p.minX - maxX > 0.0 || p.minY - maxY > 0.0)
+                continue;
+
+            const cx = (p.minX + p.maxX) * 0.5, cy = (p.minY + p.maxY) * 0.5;
+            const hx = (p.maxX - p.minX) * 0.5, hy = (p.maxY - p.minY) * 0.5;
+            const separation = Math.abs((vx * (p1.x - cx)) + (vy * (p1.y - cy))) - ((absVx * hx) + (absVy * hy));
+
+            if (separation > 0.0)
+                continue;
+
+            // World.rayCast()'s callback
+            const shape = p.shape;
+            let value = maxFraction;
+
+            if (shape.rayCast(hit, p1, p2, maxFraction, shape.body) === true)
+            {
+                const f = hit.fraction;
+                point.setXY(((1.0 - f) * p1.x) + (f * p2.x), ((1.0 - f) * p1.y) + (f * p2.y));
+                value = callback(shape, point, hit.normal, f);
+            }
+
+            if (value === 0.0)
+                break;
+
+            if (value > 0.0)
+            {
+                maxFraction = value;
+                tx = ((1.0 - maxFraction) * p1.x) + (maxFraction * p2.x);
+                ty = ((1.0 - maxFraction) * p1.y) + (maxFraction * p2.y);
+                minX = Math.min(p1.x, tx);
+                minY = Math.min(p1.y, ty);
+                maxX = Math.max(p1.x, tx);
+                maxY = Math.max(p1.y, ty);
+            }
+        }
+
+        return true;
+    }
+
+    /*
+        The shapes point ({ x, y }, world) is inside (edges count), into out (an
+        array, emptied first) and returned. options: { mask, sensors }, each
+        optional: only shapes whose category shares a bit with mask (0xFFFF, all,
+        by default); sensors included only if sensors is true (false by default).
+        Returns null if point or options isn't valid.
+    */
+    overlapPoint(point, out = [], options = null)
+    {
+        if (PhysicsBatcher.#isPoint(point) === false || Array.isArray(out) === false)
+        {
+            console.error("PhysicsBatcher.overlapPoint() needs a point ({ x, y }, finite) and an array");
+                return null;
+        }
+
+        if (PhysicsBatcher.#checkFilter(options, "overlapPoint") === false)
+            return null;
+
+        const local = this.#queryLocal;
+        const box = this.#queryBounds;
+
+        out.length = 0;
+        box.setMinMax(point.x, point.y, point.x, point.y);
+        this.overlapBoxesAABB(box, (shape) =>
+        {
+            if (PhysicsBatcher.#passesFilter(shape, options) === false)
+                return true;
+
+            // The point into the body's space
+            const b = shape.body;
+            const dx = point.x - b.p.x, dy = point.y - b.p.y;
+            local.setXY((b.qc * dx) + (b.qs * dy), (-b.qs * dx) + (b.qc * dy));
+
+            if (shape.containsPoint(local) === true)
+                out.push(shape);
+
+            return true;
+        });
+
+        return out;
+    }
+
+    /*
+        The shapes that overlap bounds (a Bounds2D, world), their outlines checked
+        (GJK, skins included), into out (an array, emptied first) and returned.
+        options as overlapPoint(). Returns null if bounds or options isn't valid.
+    */
+    overlapArea(bounds, out = [], options = null)
+    {
+        if (PhysicsBatcher.#isBounds(bounds) === false || Array.isArray(out) === false)
+        {
+            console.error("PhysicsBatcher.overlapArea() needs a Bounds2D (not empty) and an array");
+                return null;
+        }
+
+        if (PhysicsBatcher.#checkFilter(options, "overlapArea") === false)
+            return null;
+
+        // The area as a box polygon, at least the linear slop across so it has an outline
+        const slop = this.#tolerances.linearSlop;
+        const w = Math.max(bounds.maxX - bounds.minX, slop);
+        const h = Math.max(bounds.maxY - bounds.minY, slop);
+        const area = new PhysicsPolygon(PhysicsPolygon.boxPoints(w, h));
+        const xf = this.#queryXf;
+
+        xf.p.setXY((bounds.minX + bounds.maxX) * 0.5, (bounds.minY + bounds.maxY) * 0.5);
+        xf.qs = 0.0;
+        xf.qc = 1.0;
+        out.length = 0;
+
+        this.overlapBoxesAABB(bounds, (shape) =>
+        {
+            if (PhysicsBatcher.#passesFilter(shape, options) === true && PhysicsDistance.testOverlap(shape, shape.body, area, xf) === true)
+                out.push(shape);
+
+            return true;
+        });
+
+        return out;
+    }
+
+    /*
+        The closest shape the ray from p1 to p2 ({ x, y }, world) hits, into out
+        (a PhysicsRayHit) and returned; null if it hits none. options as
+        overlapPoint(). Returns null (with a console.error) if anything isn't valid.
+    */
+    rayCastClosest(p1, p2, out = new PhysicsRayHit(), options = null)
+    {
+        if ((out instanceof PhysicsRayHit) === false)
+        {
+            console.error("PhysicsBatcher.rayCastClosest() needs a PhysicsRayHit to write into");
+                return null;
+        }
+
+        if (PhysicsBatcher.#checkFilter(options, "rayCastClosest") === false)
+            return null;
+
+        let found = false;
+
+        const ok = this.rayCast(p1, p2, (shape, point, normal, fraction) =>
+        {
+            if (PhysicsBatcher.#passesFilter(shape, options) === false)
+                return -1.0;
+
+            out.shape = shape;
+            out.entity = shape.getEntity();
+            out.point.set(point);
+            out.normal.set(normal);
+            out.fraction = fraction;
+            found = true;
+                return fraction;
+        });
+
+        return (ok === true && found === true) ? out : null;
+    }
+
+    /*
+        The PhysicsEntity whose shapes hold the point (x, y) (world design units,
+        e.g. InputManager.getPosition()), or null. Of several, the one added last
+        (drawn on top in the usual case). options as overlapPoint().
+    */
+    pickAt(x, y, options = null)
+    {
+        const point = this.#queryPoint;
+        point.setXY(x, y);
+
+        const shapes = this.overlapPoint(point, this.#pickShapes, options);
+
+        if (shapes === null || shapes.length === 0)
+            return null;
+
+        let best = null;
+        let bestIndex = -1;
+
+        for (const shape of shapes)
+        {
+            const index = this.#bodies.indexOf(shape.body);
+
+            if (index > bestIndex)
+            {
+                bestIndex = index;
+                best = shape.body.entity;
+            }
+        }
+
+        shapes.length = 0;
+            return best;
+    }
+
     // *** Debug Drawing ***
 
     // Debug line width, design units (2 by default)
@@ -396,8 +796,9 @@ class PhysicsBatcher
         Queues debug lines on batcher's layer. options: { shapes, contacts, boxes },
         each optional:
             shapes      true by default: every body's shapes, where their Entities are
-                        drawn: static green, kinematic blue, dynamic orange, asleep grey,
-                        sensors cyan, and yellow while touching something. A circle
+                        drawn: static green, kinematic blue, dynamic orange, sensors
+                        cyan, and yellow while touching something; asleep is grey,
+                        touching or not. A circle
                         shows a line from its center, to see it turn.
             contacts    true by default: each contact point as a red dot, with a short
                         line along the normal (from A to B)
@@ -534,6 +935,19 @@ class PhysicsBatcher
             this.#broadPhase.touchProxy(shape.proxy);
     }
 
+    // PhysicsShape.setOptions(): shape's friction or restitution changed: its pairs mix them again at once
+    _remix(shape)
+    {
+        if (shape.body === null || shape.body.isAdded === false)
+            return;
+
+        for (const pair of shape.body.pairs)
+        {
+            if (pair.shapeA === shape || pair.shapeB === shape)
+                pair.remix();
+        }
+    }
+
     // PhysicsBody.rebuildShapes(): the shapes changed size, so the body's pairs start over and its boxes are made again
     _onShapesRebuilt(body)
     {
@@ -544,6 +958,12 @@ class PhysicsBatcher
         this.#attachCollision(body);
         this.#dispatchIfIdle();
     }
+
+    // True inside a pre-solve or post-solve hook: teleports, mass and shape changes are refused (Box2D's locked world)
+    _isLocked() { return (this.#locks > 0); }
+
+    // Tests: false leaves touching pairs unsolved (bodies pass through each other), to check collision or motion alone
+    _setSolveContacts(solve) { this.#solveContacts = (solve === true); }
 
     // Tests: the live contact pairs, in the order made
     _getPairs() { return this.#pairs.filter((pair) => pair.isAlive === true); }
@@ -629,7 +1049,7 @@ class PhysicsBatcher
                     body.v.setXY((body.targetX - body.c.x) * per, (body.targetY - body.c.y) * per);
                     const turn = body.targetA - body.a;
                     body.w = Math.atan2(Math.sin(turn), Math.cos(turn)) * per; // The shorter way round
-                    body.awake = true;
+                    body.setAwake(true);
                 }
             }
         }
@@ -671,12 +1091,10 @@ class PhysicsBatcher
         }
     }
 
-    // One step of h seconds, in World.step()'s order: new pairs, the pairs checked, then Box2D's island integration (no solver yet), the boxes moved, and new pairs
+    // One step of h seconds, in World.step()'s order: new pairs, the pairs checked, the islands solved (PhysicsSolver), the moved bodies' boxes, and new pairs
     #stepOnce(h)
     {
-        const gx = this.#gravity.x;
-        const gy = this.#gravity.y;
-        const tol = this.#tolerances;
+        const step = this.#timeStep;
 
         if (this.#findPairs === true)
         {
@@ -684,8 +1102,14 @@ class PhysicsBatcher
             this.#findPairs = false;
         }
 
+        step.reset(h);
+        step.velocityIterations = this.#velocityIterations;
+        step.positionIterations = this.#positionIterations;
+        step.allowSleep = this.#allowSleep;
+
         this.#updatePairs();
 
+        // The pose before this step, to blend from (a body asleep stays where it is)
         for (const b of this.#bodies)
         {
             if (b.isAdded === false || b.type === PhysicsBodyType.kStatic)
@@ -694,63 +1118,14 @@ class PhysicsBatcher
             b.prevX = b.p.x;
             b.prevY = b.p.y;
             b.prevA = b.a;
-
-            if (b.awake === false)
-                continue;
-
-            b.c0.set(b.c);
-            b.a0 = b.a;
-
-            let vx = b.v.x;
-            let vy = b.v.y;
-            let w = b.w;
-
-            if (b.type === PhysicsBodyType.kDynamic)
-            {
-                const hg = h * b.gravityScale;
-                vx += hg * gx;
-                vy += hg * gy;
-
-                const hm = h * b.invMass;
-                vx += hm * b.stepForce.x;
-                vy += hm * b.stepForce.y;
-                w += h * b.invI * b.stepTorque;
-
-                const ld = 1.0 / (1.0 + (h * b.linearDamping));
-                vx = ld * vx;
-                vy = ld * vy;
-                w *= 1.0 / (1.0 + (h * b.angularDamping));
-            }
-
-            // Box2D's limits on one step's movement
-            const tx = h * vx;
-            const ty = h * vy;
-            const t2 = (tx * tx) + (ty * ty);
-
-            if (t2 > tol.maxTranslationSquared)
-            {
-                const ratio = tol.maxTranslation / Math.sqrt(t2);
-                vx *= ratio;
-                vy *= ratio;
-            }
-
-            const r = h * w;
-
-            if (r * r > tol.maxRotationSquared)
-                w *= tol.maxRotation / Math.abs(r);
-
-            b.c.x += h * vx;
-            b.c.y += h * vy;
-            b.a += h * w;
-            b.v.setXY(vx, vy);
-            b.w = w;
-            b.synchronizeTransform();
         }
 
-        // The moved bodies' boxes follow, over the whole step (Body.synchronizeFixtures())
+        this.#solver.solveWorld(this.#bodies, this.#pairs, step, this.#gravity, this.#solveContacts);
+
+        // The solved bodies' boxes follow, over the whole step (Body.synchronizeFixtures())
         for (const b of this.#bodies)
         {
-            if (b.isAdded === true && b.type !== PhysicsBodyType.kStatic && b.awake === true)
+            if (b.isAdded === true && b.islandFlag === true && b.type !== PhysicsBodyType.kStatic)
                 this.#synchronizeShapes(b, this.#sweepStart(b), true);
         }
 
@@ -858,6 +1233,13 @@ class PhysicsBatcher
         this.#pairs.push(pair);
         bodyA.pairs.push(pair);
         bodyB.pairs.push(pair);
+
+        // Planck's Contact.create() (and Box2D 2.3's AddPair()): a new solid pair wakes both
+        if (pair.isSensor() === false)
+        {
+            bodyA.setAwake(true);
+            bodyB.setAwake(true);
+        }
     }
 
     // Drops pair (Contact.destroy()): a touching one ends, and one with points wakes its bodies
@@ -971,14 +1353,18 @@ class PhysicsBatcher
         }
     }
 
-    // Each pair checked at the bodies' poses (World.updateContacts()); dropped pairs leave the list
+    /*
+        Each pair checked at the bodies' poses (World.updateContacts()); dropped
+        pairs leave the list. Newest first, as Box2D's contact list runs: a pair
+        that wakes a body decides whether that body's older pairs are checked
+        this step, so the order changes the result.
+    */
     #updatePairs()
     {
         const pairs = this.#pairs;
         const tol = this.#tolerances;
-        let n = 0;
 
-        for (let i = 0; i < pairs.length; ++i)
+        for (let i = pairs.length - 1; i >= 0; --i)
         {
             const pair = pairs[i];
 
@@ -1023,12 +1409,136 @@ class PhysicsBatcher
 
                     this.#queueEvent(pair, pair.isTouching);
                 }
-            }
 
-            pairs[n++] = pair;
+                // Pre-solve (Box2D calls it here, from Contact.update()): one-way shapes, then the entities' hooks
+                if (pair.isTouching === true && pair.isSensor() === false)
+                    this.#preSolve(pair, wasTouching === false);
+                else
+                    pair.oneWayPass = false;    // Parted: decided again at the next touch
+            }
+        }
+
+        // The dropped ones out, keeping the order made
+        let n = 0;
+
+        for (let i = 0; i < pairs.length; ++i)
+        {
+            if (pairs[i].isAlive === true)
+                pairs[n++] = pairs[i];
         }
 
         pairs.length = n;
+    }
+
+    // *** Solve Hooks ***
+
+    /*
+        A touching solid pair, before this step's solve (began: it started touching
+        this step). One-way shapes decide when the pair begins, from the normal, and
+        hold that until it parts; then each entity that overrides _onPreSolve() is
+        called, A first, with the contact turned to it.
+    */
+    #preSolve(pair, began)
+    {
+        const shapeA = pair.shapeA;
+        const shapeB = pair.shapeB;
+
+        if (shapeA.isOneWay() === true || shapeB.isOneWay() === true)
+        {
+            if (began === true)
+                pair.oneWayPass = this.#oneWayPasses(pair);
+
+            if (pair.oneWayPass === true)
+                pair.isEnabled = false;
+        }
+
+        const a = pair.bodyA.entity;
+        const b = pair.bodyB.entity;
+        const hookA = (a._onPreSolve !== PhysicsEntity.prototype._onPreSolve);
+        const hookB = (b._onPreSolve !== PhysicsEntity.prototype._onPreSolve);
+
+        if (hookA === false && hookB === false)
+            return;
+
+        this.#callHooks(pair, null, a, b, hookA, hookB, true);
+    }
+
+    // PhysicsSolver, after an island's solve: each touching pair in it to the entities that override _onPostSolve()
+    #postSolve(pair, constraint)
+    {
+        const a = pair.bodyA.entity;
+        const b = pair.bodyB.entity;
+        const hookA = (a._onPostSolve !== PhysicsEntity.prototype._onPostSolve);
+        const hookB = (b._onPostSolve !== PhysicsEntity.prototype._onPostSolve);
+
+        if (hookA === false && hookB === false)
+            return;
+
+        this.#callHooks(pair, constraint, a, b, hookA, hookB, false);
+    }
+
+    #callHooks(pair, constraint, a, b, hookA, hookB, isPre)
+    {
+        const contact = this.#hookContact;
+        ++this.#locks;
+
+        try
+        {
+            if (hookA === true && pair.isAlive === true)
+            {
+                contact._setPair(pair, constraint, true);
+
+                if (isPre === true)
+                    a._onPreSolve(b, contact);
+                else
+                    a._onPostSolve(b, contact);
+            }
+
+            if (hookB === true && pair.isAlive === true)
+            {
+                contact._setPair(pair, constraint, false);
+
+                if (isPre === true)
+                    b._onPreSolve(a, contact);
+                else
+                    b._onPostSolve(a, contact);
+            }
+        }
+        finally
+        {
+            contact._clear();
+            --this.#locks;
+        }
+    }
+
+    // A one-way shape lets the other through unless the normal from it to the other is within 60 degrees of its direction (either one-way shape can let it through)
+    #oneWayPasses(pair)
+    {
+        const world = this.#debugWorld;
+        const dir = this.#oneWayDir;
+
+        pair.manifold.getWorldManifold(world, pair.bodyA, pair.shapeA.radius, pair.bodyB, pair.shapeB.radius);
+
+        const nx = world.normal.x;  // From A to B
+        const ny = world.normal.y;
+
+        if (pair.shapeA.isOneWay() === true)
+        {
+            pair.shapeA._getOneWayWorld(dir);
+
+            if ((nx * dir.x) + (ny * dir.y) < PhysicsShape.kOneWayCos)
+                return true;
+        }
+
+        if (pair.shapeB.isOneWay() === true)
+        {
+            pair.shapeB._getOneWayWorld(dir);
+
+            if ((-nx * dir.x) + (-ny * dir.y) < PhysicsShape.kOneWayCos)
+                return true;
+        }
+
+        return false;
     }
 
     // body's pose where its last step started (Sweep.getTransform(xf, 0)), into the scratch pose, which is returned
@@ -1080,6 +1590,72 @@ class PhysicsBatcher
         body.entity._onBatcherUnloaded(body);
     }
 
+    // *** Queries ***
+
+    // Bodies placed since the last update (teleports): their boxes follow now, as #run() would, so a query sees them where they are
+    #catchUp()
+    {
+        for (const body of this.#bodies)
+        {
+            if (body.isAdded === true && body.needsSync === true)
+            {
+                this.#synchronizeShapes(body, body, false);
+                body.needsSync = false;
+                this.#findPairs = true;
+            }
+        }
+    }
+
+    #checkQuery(where, bounds, callback)
+    {
+        if (PhysicsBatcher.#isBounds(bounds) === false || typeof callback !== "function")
+        {
+            console.error(`PhysicsBatcher.${where}() needs a Bounds2D (not empty) and a callback`);
+                return false;
+        }
+
+        return true;
+    }
+
+    static #isPoint(p)
+    {
+        return (p !== null && typeof p === "object" && Number.isFinite(p.x) === true && Number.isFinite(p.y) === true);
+    }
+
+    static #isBounds(b)
+    {
+        return (b instanceof Bounds2D && Number.isFinite(b.minX) === true && Number.isFinite(b.minY) === true &&
+                Number.isFinite(b.maxX) === true && Number.isFinite(b.maxY) === true && b.isEmpty() === false);
+    }
+
+    // The helpers' options { mask, sensors }: true if null or valid
+    static #checkFilter(options, where)
+    {
+        if (options === null)
+            return true;
+
+        if (typeof options !== "object" ||
+            (options.mask !== undefined && (Number.isInteger(options.mask) === false || options.mask < 0 || options.mask > 0xFFFF)) ||
+            (options.sensors !== undefined && typeof options.sensors !== "boolean"))
+        {
+            console.error(`PhysicsBatcher.${where}(): options are { mask (0 - 0xFFFF), sensors (true / false) }, each optional`);
+                return false;
+        }
+
+        return true;
+    }
+
+    // Whether shape passes the helpers' options
+    static #passesFilter(shape, options)
+    {
+        if (shape.isSensor() === true && (options?.sensors ?? false) === false)
+            return false;
+
+        return ((shape.getCategory() & (options?.mask ?? 0xFFFF)) !== 0);
+    }
+
+    static #kEpsilon = 1e-9;    // Planck's EPSILON: a shorter ray isn't normalized
+
     // *** Debug Drawing ***
 
     // Every body's shapes, at their Entities' drawn transforms
@@ -1113,9 +1689,13 @@ class PhysicsBatcher
             const toX = (px, py) => x + (c * px) - (s * py);
             const toY = (px, py) => y + (s * px) + (c * py);
 
+            const asleep = (body.isStatic() === false && body.awake === false);
+
             for (const shape of body.shapes)
             {
-                const color = (touching.has(shape) === true) ? PhysicsBatcher.kTouchingColor :
+                // Asleep wins: a sleeping body is always resting on something, so touching would hide it
+                const color = (asleep === true) ? PhysicsBatcher.kSleepingColor :
+                              (touching.has(shape) === true) ? PhysicsBatcher.kTouchingColor :
                               (shape.isSensor() === true) ? PhysicsBatcher.kSensorColor : bodyColor;
 
                 if (shape instanceof PhysicsPolygon)

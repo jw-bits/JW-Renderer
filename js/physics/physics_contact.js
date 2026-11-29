@@ -2,10 +2,10 @@
 
 /*
     PhysicsContact - What a contact handler is told: two shapes that started or
-    stopped touching. The PhysicsBatcher hands one to a PhysicsEntity's
-    _onContactBegin(other, contact) and _onContactEnd(other, contact), turned
-    to the entity it's called on: "my" shape is that entity's, the normal
-    points from it out to the other.
+    stopped touching, or (in a pre-solve or post-solve hook) that are touching
+    now. The PhysicsBatcher hands one to a PhysicsEntity's handlers, turned to
+    the entity it's called on: "my" shape is that entity's, the normal points
+    from it out to the other.
 
         class Crate extends PhysicsEntity
         {
@@ -23,47 +23,64 @@
     One PhysicsContact is reused for every call, so it's only valid during
     the call: copy anything to keep (as with Entity.getWorldTransform()).
 
-    When: the handlers run after the update's steps (see PhysicsBatcher), in
-    the order things happened, so a pair that began and ended within one
-    update's steps gets both calls. Removing a touching shape or body ends its
-    contacts: during update() that's queued too, otherwise the calls are made
-    at once. PhysicsBatcher.unload() makes none.
+    Begin and end: the handlers run after the update's steps (see
+    PhysicsBatcher), in the order things happened, so a pair that began and
+    ended within one update's steps gets both calls. Removing a touching shape
+    or body ends its contacts: during update() that's queued too, otherwise
+    the calls are made at once. PhysicsBatcher.unload() makes none.
+
+    Pre-solve and post-solve (PhysicsEntity._onPreSolve() / _onPostSolve()):
+    called during each step, for each touching solid pair, with the live
+    contact. In pre-solve the contact can be changed for the solve:
+        setEnabled(false)        Not solved this step (it's turned on again each step)
+        setFriction(f)           Until resetFriction() (or the contact ends), as Box2D's
+        setRestitution(r)        Until resetRestitution()
+        setTangentSpeed(s)       A conveyor: the other is carried along my surface at s
+                                 (units / s) along my tangent, the normal turned
+                                 clockwise; on a surface facing up, positive is right
+    getNormalImpulse(i) / getTangentImpulse(i) give each point's push: in
+    pre-solve the one carried over from the last step, in post-solve the one
+    just solved. The setters are refused (console.error) outside the hooks.
 
     Points: getWorldPoints() and getNormal() are worked out when asked for,
-    from the contact points as the step that found them left them, placed
-    where the bodies are now (the simulation's poses, getBodyPosition()). A
-    sensor contact has no points, and nor does an end (the shapes have parted,
-    or one was removed).
+    from the contact points (for begin and end, as the step that found them
+    left them), placed where the bodies are now (the simulation's poses,
+    getBodyPosition()). A sensor contact has no points, and nor does an end
+    (the shapes have parted, or one was removed).
 */
 class PhysicsContact
 {
     #event;         // The batcher's queued event ({ isBegin, shapeA, shapeB, bodyA, bodyB, manifold, isSensor }), or null
-    #isA;           // The receiver is the event's A
+    #pair;          // In a hook: the live PhysicsContactPair, or null
+    #constraint;    // In post-solve: its PhysicsContactConstraint (the solved pushes), or null
+    #isA;           // The receiver is A
     #world;         // The world manifold, worked out when first asked for
     #hasWorld;
 
     constructor()
     {
         this.#event = null;
+        this.#pair = null;
+        this.#constraint = null;
         this.#isA = true;
         this.#world = PhysicsManifold.makeWorld();
         this.#hasWorld = false;
     }
 
     // The receiver's shape and entity, and the other's
-    getMyShape() { return this.#isA ? this.#event.shapeA : this.#event.shapeB; }
-    getOtherShape() { return this.#isA ? this.#event.shapeB : this.#event.shapeA; }
-    getMyEntity() { return this.#isA ? this.#event.bodyA.entity : this.#event.bodyB.entity; }
-    getOtherEntity() { return this.#isA ? this.#event.bodyB.entity : this.#event.bodyA.entity; }
+    getMyShape() { return this.#isA ? this.#source().shapeA : this.#source().shapeB; }
+    getOtherShape() { return this.#isA ? this.#source().shapeB : this.#source().shapeA; }
+    getMyEntity() { return this.#isA ? this.#source().bodyA.entity : this.#source().bodyB.entity; }
+    getOtherEntity() { return this.#isA ? this.#source().bodyB.entity : this.#source().bodyA.entity; }
 
-    // True in _onContactBegin(), false in _onContactEnd()
-    isTouching() { return this.#event.isBegin; }
+    // True in _onContactBegin() and the solve hooks, false in _onContactEnd()
+    isTouching() { return (this.#pair !== null) ? true : this.#event.isBegin; }
 
-    // Either shape is a sensor (there are no points)
-    isSensor() { return this.#event.isSensor; }
+    // Either shape is a sensor (there are no points); never in the solve hooks
+    isSensor() { return (this.#pair !== null) ? false : this.#event.isSensor; }
 
     // Contact points: 0 - 2
-    getPointCount() { return this.#event.manifold.pointCount; }
+    getPointCount() { return this.#source().manifold.pointCount; }
 
     /*
         The contact points in the world (each halfway between the two surfaces) into
@@ -106,27 +123,151 @@ class PhysicsContact
             return (index >= 0 && index < world.pointCount) ? world.separations[index] : 0.0;
     }
 
+    // *** Solve Hooks (pre-solve changes; impulses in both) ***
+
+    setEnabled(enabled)
+    {
+        if (this.#canChange("setEnabled") === false)
+            return false;
+
+        this.#pair.isEnabled = (enabled === true);
+            return true;
+    }
+
+    // Whether it's solved this step (always true outside the solve hooks)
+    isEnabled() { return (this.#pair === null) || this.#pair.isEnabled; }
+
+    setFriction(friction)
+    {
+        if (this.#canChange("setFriction", friction, 0.0) === false)
+            return false;
+
+        this.#pair.friction = friction;
+            return true;
+    }
+
+    // The shapes' friction mixed again (sqrt(fA * fB))
+    resetFriction()
+    {
+        if (this.#canChange("resetFriction") === false)
+            return false;
+
+        this.#pair.resetFriction();
+            return true;
+    }
+
+    getFriction() { return (this.#pair === null) ? 0.0 : this.#pair.friction; }
+
+    setRestitution(restitution)
+    {
+        if (this.#canChange("setRestitution", restitution, 0.0) === false)
+            return false;
+
+        this.#pair.restitution = restitution;
+            return true;
+    }
+
+    // The shapes' restitution mixed again (the larger)
+    resetRestitution()
+    {
+        if (this.#canChange("resetRestitution") === false)
+            return false;
+
+        this.#pair.resetRestitution();
+            return true;
+    }
+
+    getRestitution() { return (this.#pair === null) ? 0.0 : this.#pair.restitution; }
+
+    // See the top of this file; the same speed carries the other the same way whichever side calls it
+    setTangentSpeed(speed)
+    {
+        if (this.#canChange("setTangentSpeed", speed, -Infinity) === false)
+            return false;
+
+        this.#pair.tangentSpeed = speed;
+            return true;
+    }
+
+    getTangentSpeed() { return (this.#pair === null) ? 0.0 : this.#pair.tangentSpeed; }
+
+    // Point index's push along the normal (mass x units / s, 0 or more), the same for both sides; 0 outside the solve hooks
+    getNormalImpulse(index)
+    {
+        if (this.#pair === null || index < 0 || index >= this.#pair.manifold.pointCount)
+            return 0.0;
+
+        return (this.#constraint !== null) ? this.#constraint.points[index].normalImpulse : this.#pair.manifold.points[index].normalImpulse;
+    }
+
+    // Point index's friction push, along my tangent (the normal turned clockwise); 0 outside the solve hooks
+    getTangentImpulse(index)
+    {
+        if (this.#pair === null || index < 0 || index >= this.#pair.manifold.pointCount)
+            return 0.0;
+
+        const t = (this.#constraint !== null) ? this.#constraint.points[index].tangentImpulse : this.#pair.manifold.points[index].tangentImpulse;
+            return (this.#isA === true) ? t : -t;
+    }
+
     // *** Internal (js/physics) ***
 
-    // PhysicsBatcher: points it at event, for the entity on side A (isA) or B
+    // PhysicsBatcher: points it at a queued event, for the entity on side A (isA) or B
     _set(event, isA)
     {
         this.#event = event;
+        this.#pair = null;
+        this.#constraint = null;
+        this.#isA = isA;
+        this.#hasWorld = false;
+    }
+
+    // PhysicsBatcher: points it at a live pair for a solve hook (constraint: post-solve's, or null in pre-solve)
+    _setPair(pair, constraint, isA)
+    {
+        this.#event = null;
+        this.#pair = pair;
+        this.#constraint = constraint;
         this.#isA = isA;
         this.#hasWorld = false;
     }
 
     // PhysicsBatcher: after the calls
-    _clear() { this.#event = null; }
+    _clear()
+    {
+        this.#event = null;
+        this.#pair = null;
+        this.#constraint = null;
+    }
 
     // *** Internal Methods ***
+
+    #source() { return (this.#pair !== null) ? this.#pair : this.#event; }
+
+    // Only in a solve hook; value (if given) a number of min or more
+    #canChange(name, value = 0.0, min = 0.0)
+    {
+        if (this.#pair === null)
+        {
+            console.error(`PhysicsContact.${name}() only works inside _onPreSolve() / _onPostSolve()`);
+                return false;
+        }
+
+        if (Number.isFinite(value) === false || value < min)
+        {
+            console.error(`PhysicsContact.${name}() needs a finite number${(min === 0.0) ? ", 0 or more" : ""}`);
+                return false;
+        }
+
+        return true;
+    }
 
     #getWorld()
     {
         if (this.#hasWorld === false)
         {
-            const e = this.#event;
-            e.manifold.getWorldManifold(this.#world, e.bodyA, e.shapeA.radius, e.bodyB, e.shapeB.radius);
+            const s = this.#source();
+            s.manifold.getWorldManifold(this.#world, s.bodyA, s.shapeA.radius, s.bodyB, s.shapeB.radius);
             this.#hasWorld = true;
         }
 

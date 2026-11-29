@@ -69,7 +69,7 @@ class PhysicsEntity extends Entity
         Gives it a body of type (PhysicsBodyType) in physics (a loaded
         PhysicsBatcher), at its world position and rotation. options: {
         linearDamping, angularDamping (0 or more), gravityScale, fixedRotation,
-        awake }, each optional. Returns false (changing nothing) if it already has
+        awake, allowSleep }, each optional. Returns false (changing nothing) if it already has
         one, physics isn't loaded, type isn't valid, it's dynamic and has a parent,
         or an option isn't valid. Add shapes after.
     */
@@ -110,6 +110,7 @@ class PhysicsEntity extends Entity
         body.angularDamping = o.angularDamping ?? 0.0;
         body.gravityScale = o.gravityScale ?? 1.0;
         body.fixedRotation = o.fixedRotation ?? false;
+        body.allowSleep = o.allowSleep ?? true;
         body.builtScaleX = t.getScaleX();
         body.builtScaleY = t.getScaleY();
         body.seenWorldVersion = this.getWorldVersion();
@@ -219,6 +220,12 @@ class PhysicsEntity extends Entity
                 return false;
         }
 
+        if (this.#isLocked() === true)
+        {
+            console.error("PhysicsEntity.removeShape() can't remove a shape inside a pre-solve or post-solve hook (the step is being solved)");
+                return false;
+        }
+
         body.batcher?._removeShape(shape);
         body.shapes.splice(i, 1);
         shape.body = null;
@@ -229,6 +236,33 @@ class PhysicsEntity extends Entity
 
     // Read-only; change it with addBox() ... and removeShape()
     getShapes() { return (this.#body === null) ? PhysicsEntity.#kNoShapes : this.#body.shapes; }
+
+    /*
+        True if point (a Vector2 or { x, y }, world design units) is inside one of
+        its shapes (sensors too), where the simulation has the body; without a
+        body, Entity's (its model).
+    */
+    containsPoint(point)
+    {
+        const b = this.#body;
+
+        if (b === null)
+            return super.containsPoint(point);
+
+        const dx = point.x - b.p.x;
+        const dy = point.y - b.p.y;
+        const local = PhysicsEntity.#kLocal;
+
+        local.setXY((b.qc * dx) + (b.qs * dy), (-b.qs * dx) + (b.qc * dy));
+
+        for (const shape of b.shapes)
+        {
+            if (shape.containsPoint(local) === true)
+                return true;
+        }
+
+        return false;
+    }
 
     // *** Mass ***
 
@@ -395,6 +429,12 @@ class PhysicsEntity extends Entity
         if (this.#needBody("setFixedRotation") === false)
             return false;
 
+        if (this.#isLocked() === true)
+        {
+            console.error("PhysicsEntity.setFixedRotation() can't change the mass inside a pre-solve or post-solve hook (the step is being solved)");
+                return false;
+        }
+
         const b = this.#body;
         b.fixedRotation = (isFixed === true);
 
@@ -407,7 +447,12 @@ class PhysicsEntity extends Entity
 
     isFixedRotation() { return (this.#body !== null && this.#body.fixedRotation === true); }
 
-    // Asleep, a body doesn't move or take forces until woken (from Phase 3 bodies also fall asleep by themselves). Putting it to sleep stops it.
+    /*
+        Asleep, a body doesn't move or take forces until woken. Bodies fall
+        asleep by themselves (a whole island at once) once they've been still for
+        half a second; touching, forces with wake, teleports and new contacts
+        wake them. Putting it to sleep stops it.
+    */
     setAwake(awake)
     {
         if (this.#needBody("setAwake") === false)
@@ -418,6 +463,25 @@ class PhysicsEntity extends Entity
     }
 
     isAwake() { return (this.#body !== null && this.#body.awake === true); }
+
+    // False keeps it (and anything in its island) from falling asleep by itself, e.g. a player; it wakes it (Box2D's setSleepingAllowed()). True by default.
+    setAllowSleep(allow)
+    {
+        if (this.#needBody("setAllowSleep") === false)
+            return false;
+
+        this.#body.allowSleep = (allow === true);
+
+        if (allow !== true)
+            this.#body.setAwake(true);
+
+        return true;
+    }
+
+    isSleepAllowed() { return (this.#body === null || this.#body.allowSleep === true); }
+
+    // Tests: seconds the body has been still (the solver's sleep timer)
+    _getSleepTime() { return (this.#body === null) ? 0.0 : this.#body.sleepTime; }
 
     // *** Contact Handlers (for subclasses to override) ***
 
@@ -432,6 +496,25 @@ class PhysicsEntity extends Entity
 
     // One of this body's shapes stopped touching other's, or one of them was removed (see _onContactBegin())
     _onContactEnd(other, contact) { }
+
+    /*
+        Each step, before a touching solid contact between this body and other is
+        solved: contact (turned to this entity, valid only during the call) can be
+        turned off for the step (setEnabled(false), e.g. a platform let through) or
+        given another friction, bounce or conveyor speed (see PhysicsContact).
+        Called only if overridden, for both entities (A first), up to once a step
+        per pair, so keep it quick.
+
+        It runs mid-step, so the world is locked (as Box2D's is): teleports
+        (setPosition() and the like), scale changes, density, fixed rotation and
+        adding or removing shapes are refused with a console.error. Velocities,
+        forces and impulses are fine; adding or removing bodies waits as usual.
+        Anything that must teleport belongs in _onContactBegin() or later.
+    */
+    _onPreSolve(other, contact) { }
+
+    // Each step, after the contact with other was solved: contact.getNormalImpulse(i) / getTangentImpulse(i) give the pushes (e.g. for damage or sounds). Locked as _onPreSolve().
+    _onPostSolve(other, contact) { }
 
     // *** Entity Overrides ***
 
@@ -452,6 +535,13 @@ class PhysicsEntity extends Entity
     {
         if (this.#writing === true || this.#body === null)
             return;
+
+        if (this.#isLocked() === true)
+        {
+            console.error(`PhysicsEntity: "${this.getName()}" can't be moved or scaled inside a pre-solve or post-solve hook (the step is being solved); it's put back`);
+            this.#putBack();
+                return;
+        }
 
         this.#applyMove();
     }
@@ -528,6 +618,40 @@ class PhysicsEntity extends Entity
     // *** Internal Methods ***
 
     static #kNoShapes = Object.freeze([]);
+    static #kLocal = new Vector2();     // Scratch for containsPoint()
+
+    // Inside a solve hook (PhysicsBatcher._isLocked())
+    #isLocked() { return (this.#body !== null && this.#body.batcher !== null && this.#body.batcher._isLocked() === true); }
+
+    /*
+        A move refused in a solve hook: a root goes back to its body's pose and the
+        scale its shapes were built at; a child's move (its local transform) is read
+        at the next update instead, as a parent's moves are.
+    */
+    #putBack()
+    {
+        const b = this.#body;
+
+        if (this.getParent() !== null)
+            return;
+
+        this.#scratch.copy(this.getTransform());
+        this.#scratch.setPosition(b.p.x, b.p.y);
+        this.#scratch.setRotation(b.a);
+        this.#scratch.setScale(b.builtScaleX, b.builtScaleY);
+        this.#writing = true;
+
+        try
+        {
+            this.setTransform(this.#scratch);
+        }
+        finally
+        {
+            this.#writing = false;
+        }
+
+        b.seenWorldVersion = this.getWorldVersion();
+    }
 
     // The app moved the Entity (or its parent): the body follows, by its type
     #applyMove()
@@ -586,7 +710,7 @@ class PhysicsEntity extends Entity
     {
         const shapeOptions = {};
 
-        for (const key of ["density", "friction", "restitution", "sensor", "category", "mask", "group"])
+        for (const key of ["density", "friction", "restitution", "sensor", "category", "mask", "group", "oneWay", "oneWayDirection"])
         {
             if (options[key] !== undefined)
                 shapeOptions[key] = options[key];
@@ -615,6 +739,12 @@ class PhysicsEntity extends Entity
         if (this.#body === null || this.#body.batcher === null)
         {
             console.error(`PhysicsEntity.${name}() needs addBody() first`);
+                return false;
+        }
+
+        if (this.#isLocked() === true)
+        {
+            console.error(`PhysicsEntity.${name}() can't add a shape inside a pre-solve or post-solve hook (the step is being solved)`);
                 return false;
         }
 
@@ -730,9 +860,11 @@ class PhysicsEntity extends Entity
                 return false;
         }
 
-        if ((o.fixedRotation !== undefined && typeof o.fixedRotation !== "boolean") || (o.awake !== undefined && typeof o.awake !== "boolean"))
+        const isFlag = (v) => (v === undefined || typeof v === "boolean");
+
+        if (isFlag(o.fixedRotation) === false || isFlag(o.awake) === false || isFlag(o.allowSleep) === false)
         {
-            console.error("PhysicsEntity.addBody(): fixedRotation and awake must be true or false");
+            console.error("PhysicsEntity.addBody(): fixedRotation, awake and allowSleep must be true or false");
                 return false;
         }
 
