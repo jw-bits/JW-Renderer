@@ -70,7 +70,7 @@
         FPS            Frames per second, averaged over the last half second
         Vertices       Vertex shader runs: each draw call's index (or vertex) count times its instances
         Materials      Different Materials bound
-        Objects        Models drawn: each Model2D.draw(), each Skeleton2D drawn (alone or merged; culled ones not),
+        Objects        Models drawn: each Model2D._internalRender(), each Skeleton2D drawn (alone or merged; culled ones not),
                        plus each instance of the batcher's instanced draws (Rect2D, Text2D, Sprite);
                        a Particles2D counts once, not once per particle
         Overdraw       The share of the view drawn 2 or more times ("off" while off; 0 until first sampled) (O)
@@ -93,7 +93,7 @@
 
     The counts come from wrapping, from here, the GL context's draw calls,
     Material.prototype.bind, BatchBinder.prototype.bindMaterial,
-    Model2D.prototype.draw, Skeleton2D.prototype's draw and _fillStream, the Skeleton2D
+    Model2D.prototype._internalRender, Skeleton2D.prototype's _internalRender and _fillStream, the Skeleton2D
     batch drawer's end, Particles2D.prototype.render,
     RenderTargetStack.push, RenderTargetPool.acquire and RenderBatcher.prototype's
     setLayerCulled and render; the batchers' Binds come from their own counts.
@@ -396,11 +396,11 @@ let gTransitionIndex = 0;
 */
 let gStats = {
     isCounting: false,
-    drawingModel: null,     // The Model2D in Model2D.draw(), so its draw calls know what they are
+    drawingModel: null,     // The Model2D in Model2D._internalRender(), so its draw calls know what they are
     materials: new Set(),
 
     inParticles: false,     // In Particles2D.render(), so its instanced draw counts as one object
-    skeletonBinding: 0,     // Above 0 in Skeleton2D.draw() or its batch drawer's end(): their Material.bind()s count as binds sent
+    skeletonBinding: 0,     // Above 0 in Skeleton2D._internalRender() or its batch drawer's end(): their Material.bind()s count as binds sent
 
     // This frame, while counting
     vertices: 0,
@@ -2979,7 +2979,7 @@ function randomRange(min, max) { return min + (Math.random() * (max - min)); }
 
 // *** Metrics ***
 
-// Wraps the GL draw calls, Material.bind(), BatchBinder.bindMaterial() and Model2D.draw() to count what each frame draws
+// Wraps the GL draw calls, Material.bind(), BatchBinder.bindMaterial() and Model2D._internalRender() to count what each frame draws
 function installHooks()
 {
     const gl = WGLV.context;
@@ -3038,10 +3038,10 @@ function installHooks()
         return binderBind.call(this, material, withShader);
     };
 
-    // Sprite.draw() calls super.draw(), which comes here too; it's counted once
-    const modelDraw = Model2D.prototype.draw;
+    // Sprite._internalRender() calls super._internalRender(), which comes here too; it's counted once
+    const modelDraw = Model2D.prototype._internalRender;
 
-    Model2D.prototype.draw = function(...args)
+    Model2D.prototype._internalRender = function(...args)
     {
         const outer = gStats.drawingModel;
 
@@ -3053,7 +3053,7 @@ function installHooks()
         gStats.drawingModel = outer;
     };
 
-    // Every Skeleton2D drawn writes its stream once, drawn alone (draw()) or merged (its batch drawer); a culled one doesn't
+    // Every Skeleton2D drawn writes its stream once, drawn alone (_internalRender()) or merged (its batch drawer); a culled one doesn't
     const fillStream = Skeleton2D.prototype._fillStream;
 
     Skeleton2D.prototype._fillStream = function(...args)
@@ -3071,10 +3071,10 @@ function installHooks()
         return fillStream.apply(this, args);
     };
 
-    // Skeleton2D binds its own Materials in draw() and in its batch drawer's end() (shared by every Skeleton2D)
-    const skeletonDraw = Skeleton2D.prototype.draw;
+    // Skeleton2D binds its own Materials in _internalRender() and in its batch drawer's end() (shared by every Skeleton2D)
+    const skeletonDraw = Skeleton2D.prototype._internalRender;
 
-    Skeleton2D.prototype.draw = function(...args)
+    Skeleton2D.prototype._internalRender = function(...args)
     {
         const outer = gStats.drawingModel;
         gStats.drawingModel = this;

@@ -102,10 +102,11 @@
     the CPU as the stream is written (SpineSkeletonClipping, one shared by
     every Skeleton2D): each clipped triangle becomes its own vertices.
 
-    Batching: draw() binds its own Materials (bindsOwnMaterials()), one per
+    Batching: _internalRender() binds its own Materials (bindsOwnMaterials()), one per
     page and blend mode from MaterialManager, so a RenderBatcher forgets what it
-    had bound after drawing one. getDrawCount() is the draws its last draw()
-    made. Each draw() rebuilds the stream from the pose as it is then.
+    had bound after drawing one, and render() binds none first. getDrawCount() is
+    the draws its last _internalRender() made. Each one rebuilds the stream from
+    the pose as it is then.
 
     Merged draws: every Skeleton2D has the same getBatchDrawer(), so a
     RenderBatcher hands it skeletons that are next to each other in a group (the
@@ -117,7 +118,7 @@
     40 spineboys on one page, normal blending, are one draw call. Up to
     DrawTransforms.kMaxItems (512) skeletons go in each draw; plain and
     two-color skeletons never share one (they're in different groups
-    anyway). A skeleton drawn on its own (draw()) uses its own mesh, as item
+    anyway). A skeleton drawn on its own (render(), or alone in its group) uses its own mesh, as item
     0, without the index.
 */
 class Skeleton2D extends Model2D
@@ -541,7 +542,7 @@ class Skeleton2D extends Model2D
     /*
         The axis-aligned box around the skeleton as drawn at transform, in world design
         units, written into out (a Bounds2D) and returned: getLocalBounds() scaled and
-        turned about the origin, then moved to transform's position. Like draw(), it
+        turned about the origin, then moved to transform's position. Like render(), it
         ignores the transform's shear.
     */
     getWorldBounds(transform, out = new Bounds2D())
@@ -591,7 +592,7 @@ class Skeleton2D extends Model2D
         The first visible bounding-box attachment (a SpineBoundingBoxAttachment; its name
         says which part) holding point (a Vector2, world design units) with the skeleton
         drawn at transform, or null. Null too if it isn't loaded, has no bounding boxes
-        showing, or the transform's scale is 0. Like draw(), it ignores the transform's
+        showing, or the transform's scale is 0. Like render(), it ignores the transform's
         shear. The polygons are worked out the first time it's asked after a pose
         change, like the bounds.
     */
@@ -647,21 +648,22 @@ class Skeleton2D extends Model2D
         return this.#hitBounds;
     }
 
-    // True: draw() binds its own Materials, one per page and blend mode (see RenderBatcher)
+    // True: _internalRender() binds its own Materials, one per page and blend mode (see RenderBatcher)
     bindsOwnMaterials() { return true; }
 
-    // Draw calls the last draw() made
+    // Draw calls the last _internalRender() made
     getDrawCount() { return this.#drawCount; }
 
     // The drawer every Skeleton2D shares, so RenderBatcher draws skeletons next to each other in a group together (see Model2D.getBatchDrawer())
     getBatchDrawer() { return Skeleton2D.#kBatchDrawer; }
 
     /*
+        Internal (see Model2D._internalRender()); draw a skeleton with render() or a batcher.
         Draws the skeleton as it's posed now, its origin at transform's position,
         turned and scaled by it, tinted color. uvRect and material are ignored: it
         draws with its own Materials, which it binds.
     */
-    draw(transform, color, uvRect = null, material = null)
+    _internalRender(transform, color, uvRect = null, material = null)
     {
         this.#drawCount = 0;
 
@@ -724,7 +726,7 @@ class Skeleton2D extends Model2D
     }
 
     /*
-        For draw() and tests: writes the skeleton's triangles, as posed now, into the
+        For _internalRender() and tests: writes the skeleton's triangles, as posed now, into the
         stream, on the CPU only, tinted by tint (a straight-alpha Vector4, the draw's
         color; white changes nothing). Returns it, read-only: { vertices (x, y, u, v, r,
         g, b, a each, then the dark color's r, g, b, a for a two-color skeleton; u, v in

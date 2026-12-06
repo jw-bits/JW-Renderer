@@ -30,7 +30,7 @@
         batcher.render();                                // Draws everything and empties the batcher
 
     submit() captures the transform (the model's anchor: see
-    Model2D.getDrawTransform()), the color (white unless one is given) and the UV rect (a
+    Model2D.getRenderTransform()), the color (white unless one is given) and the UV rect (a
     Sprite's frame) at that moment, so one model can be drawn many times per
     frame (like a board square), and the transform can be reused straight
     away. Its size, mesh and Material are read when it's drawn, so don't
@@ -92,7 +92,7 @@
     Binding: render() remembers the shader, textures and samplers it bound
     (BatchBinder, below) and skips binding them again, so groups sharing
     an atlas or shader cost no binds. getBindsSent() and getBindsSkipped()
-    count them for the last render(). A model whose draw() binds Materials of
+    count them for the last render(). A model whose _internalRender() binds Materials of
     its own (Model2D.bindsOwnMaterials(), e.g. Skeleton2D) isn't bound for,
     and the record is forgotten after it; its getDrawCount() is added to the
     draw calls.
@@ -260,7 +260,7 @@ class RenderBatcher
         e.model = model;
         e.material = material;
         e.uvRect.copy(model.getUVRect());
-        model.getDrawTransform(transform, e.transform); // From the bottom-left corner, not the anchor (see Model2D.draw())
+        model.getRenderTransform(transform, e.transform); // From the bottom-left corner, not the anchor (see Model2D._internalRender())
 
         const c = color ?? Vector4.kWhite;
         e.color.set(c);
@@ -727,7 +727,7 @@ class RenderBatcher
                 }
                 else
                 {
-                    e.model.draw(e.transform, e.color, e.uvRect, e.material);
+                    e.model._internalRender(e.transform, e.color, e.uvRect, e.material);
                     this.#drawCalls += e.model.getDrawCount();
                 }
 
@@ -742,7 +742,7 @@ class RenderBatcher
                 isBound = true;
             }
 
-            e.model.draw(e.transform, e.color, e.uvRect, e.material);
+            e.model._internalRender(e.transform, e.color, e.uvRect, e.material);
             ++this.#drawCalls;
         }
     }

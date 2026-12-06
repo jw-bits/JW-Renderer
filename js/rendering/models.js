@@ -37,6 +37,11 @@
     A subclass's load() builds the mesh, calls its bindAttribs(), then hands
     both to the base with the "_" setters below (for subclasses only).
 
+    render() is the one public way to draw a model right away.
+    _internalRender() is the step under it, also called by RenderBatcher, which
+    binds the Material itself: subclasses override it to draw themselves, but
+    nothing else should call it.
+
     Meshes are in 0..1 of the model's rect, built with Shapes' makeUnit...()
     methods: the shaders scale them by its width and height (u_vec0), so a
     size change needs no new quad. Rect2D, Sprite and Text2D each share one
@@ -51,7 +56,7 @@
     scales and rotates about it, so the aligned point stays put (a kMiddleLeft
     line scaled to a length grows from its left end; a kBottomLeft rect turns
     about its corner), and under a turning parent (see Entity) it's carried
-    round whole. getDrawTransform() gives what it's drawn with: the transform
+    round whole. getRenderTransform() gives what it's drawn with: the transform
     with its position moved to the rect's bottom-left corner, placed so that
     the shaders' scale and turn about the rect's center come out about the anchor.
 
@@ -74,12 +79,12 @@
 */
 class Model2D
 {
-    // Scratch values for uploading uniforms in draw()
+    // Scratch values for uploading uniforms in _internalRender()
     static #kRect = new Vector4();
     static #kScaleRot = new Vector3();
     static #kUVOffset = new Vector2();
     static #kUVTile = new Vector2();
-    static #kDrawTransform = new Transform2D(); // render() and containsPoint(): the transform at the bottom-left corner
+    static #kRenderTransform = new Transform2D(); // render() and containsPoint(): the transform at the bottom-left corner
 
     #align;       // Which part of the model sits on the transform's position (the anchor)
     #material;
@@ -128,14 +133,14 @@ class Model2D
         What it's drawn with at transform (the anchor), written into out (a Transform2D)
         and returned: transform's scale and rotation, and its position moved to where
         the rect's bottom-left corner sits before the shaders scale and turn it about
-        its center (see draw()).
+        its center (see _internalRender()).
 
         The anchor is the pivot: the step from the anchor to the rect's center is
         scaled and turned with the model, so the aligned point stays on the anchor
         (a kMiddleLeft rect grows to the right and turns about its left middle).
         Then it steps back half the size, to the corner the shaders expect.
     */
-    getDrawTransform(transform, out)
+    getRenderTransform(transform, out)
     {
         const hw = this.#width / 2.0;
         const hh = this.#height / 2.0;
@@ -161,10 +166,10 @@ class Model2D
                                transform.getY() + (cx * s) + (cy * c) - hh);
     }
 
-    // Where the rect's bottom-left corner is placed with transform, before it's scaled and turned about its center (see getDrawTransform()), written into out and returned
+    // Where the rect's bottom-left corner is placed with transform, before it's scaled and turned about its center (see getRenderTransform()), written into out and returned
     getCorner(transform, out = new Vector2())
     {
-        const t = this.getDrawTransform(transform, Model2D.#kDrawTransform);
+        const t = this.getRenderTransform(transform, Model2D.#kRenderTransform);
         out.setXY(t.getX(), t.getY());
             return out;
     }
@@ -172,7 +177,7 @@ class Model2D
     // True if point (a Vector2, world design units) is inside the model's rect drawn at transform, scaled and turned
     containsPoint(transform, point)
     {
-        const t = this.getDrawTransform(transform, Model2D.#kDrawTransform);
+        const t = this.getRenderTransform(transform, Model2D.#kRenderTransform);
         const hw = this.#width / 2.0;
         const hh = this.#height / 2.0;
         const dx = point.x - (t.getX() + hw);
@@ -208,13 +213,13 @@ class Model2D
 
     /*
         The axis-aligned box around the model as drawn at transform (the anchor), in
-        world design units, written into out (a Bounds2D) and returned. Like draw(),
-        it scales and turns about the anchor (see getDrawTransform()) and ignores the transform's shear
+        world design units, written into out (a Bounds2D) and returned. Like render(),
+        it scales and turns about the anchor (see getRenderTransform()) and ignores the transform's shear
         (the 2D shaders don't draw it yet, see Transform2D).
     */
     getWorldBounds(transform, out = new Bounds2D())
     {
-        const t = this.getDrawTransform(transform, Model2D.#kDrawTransform);
+        const t = this.getRenderTransform(transform, Model2D.#kRenderTransform);
         const hw = this.#width / 2.0;
         const hh = this.#height / 2.0;
 
@@ -233,13 +238,14 @@ class Model2D
     canInstance(material = this.#material) { return false; }
 
     /*
-        True if draw() binds Materials of its own (Skeleton2D: one per atlas page and
+        True if _internalRender() binds Materials of its own (Skeleton2D: one per atlas page and
         blend mode) rather than drawing with the bound one. RenderBatcher then doesn't bind
-        one for it and forgets what was bound afterwards. False unless a subclass says so.
+        one for it and forgets what was bound afterwards, and render() doesn't bind its
+        Material. False unless a subclass says so.
     */
     bindsOwnMaterials() { return false; }
 
-    // Draw calls the last draw() made; 1 unless a subclass that binds its own Materials says otherwise
+    // Draw calls the last _internalRender() made; 1 unless a subclass that binds its own Materials says otherwise
     getDrawCount() { return 1; }
 
     /*
@@ -288,20 +294,41 @@ class Model2D
         }
 
         const m = material ?? this.#material;
-        const t = this.getDrawTransform(transform, Model2D.#kDrawTransform);
+        const t = this.getRenderTransform(transform, Model2D.#kRenderTransform);
 
-        m.bind();
-        this.draw(t, color ?? Vector4.kWhite, null, m);
+        if (this.bindsOwnMaterials() === false)
+            m.bind(); // A model that binds its own (Skeleton2D) does so in _internalRender()
+
+        this._internalRender(t, color ?? Vector4.kWhite, null, m);
             return true;
     }
 
+    // Frees its own mesh (not a shared quad) and stops listening; the material and texture belong to the caller. load() can be called again afterwards.
+    unload()
+    {
+        this.listenForRasterScale(false);
+
+        if (this.#mesh !== null && this.#ownsMesh === true)
+            this.#mesh.unload();
+
+        this.#mesh = null;
+        this.#ownsMesh = false;
+        this.#material = null;
+        this.#isLoaded = false;
+    }
+
+    // *** Subclass Methods ***
+
     /*
+        Internal: for render() and RenderBatcher only; draw a model with render() or a
+        batcher. Subclasses override it to draw themselves.
+
         Draws with the given values, without binding the material: it must
         already be bound. Used by RenderBatcher, which binds a material once for many
         models and replays the values captured when each was submitted.
 
         transform is a Transform2D whose position is the bottom-left corner to
-        draw at (getDrawTransform()), not the anchor.
+        draw at (getRenderTransform()), not the anchor.
 
         uvRect is the captured getUVRect(), or null for the model's current one.
         It's uploaded as u_uvOffset (x, y) and u_uvTile (width, height); shaders
@@ -311,7 +338,7 @@ class Model2D
 
         material is the bound Material the uniforms go to (the model's own by default).
     */
-    draw(transform, color, uvRect = null, material = this.#material)
+    _internalRender(transform, color, uvRect = null, material = this.#material)
     {
         if (this.#isLoaded === false)
             return;
@@ -332,22 +359,6 @@ class Model2D
 
         this.#mesh.render();
     }
-
-    // Frees its own mesh (not a shared quad) and stops listening; the material and texture belong to the caller. load() can be called again afterwards.
-    unload()
-    {
-        this.listenForRasterScale(false);
-
-        if (this.#mesh !== null && this.#ownsMesh === true)
-            this.#mesh.unload();
-
-        this.#mesh = null;
-        this.#ownsMesh = false;
-        this.#material = null;
-        this.#isLoaded = false;
-    }
-
-    // *** Subclass Methods ***
 
     // Design units; the alignment is kept, so the corner moves with the size
     _setSize(width, height)
@@ -491,7 +502,7 @@ class Rect2D extends Model2D
     getUVOffsetX() { return this.#uvRect.getX(); }
     getUVOffsetY() { return this.#uvRect.getY(); }
 
-    // The offset and tile, for draw() and RenderBatcher; an AtlasSubTexture's UV rect instead (no tiling)
+    // The offset and tile, for _internalRender() and RenderBatcher; an AtlasSubTexture's UV rect instead (no tiling)
     getUVRect() { return this._getSubTexture()?.getUVRect() ?? this.#uvRect; }
 
     // _source is a Texture or a loaded Material. _width / _height default to its texture's size.

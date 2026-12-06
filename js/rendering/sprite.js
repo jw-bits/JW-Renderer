@@ -452,8 +452,8 @@ class Sprite extends Model2D
             return (sub !== null) ? sub.mapUVRect(this.#uvRect, this.#atlasUVRect) : this.#uvRect;
     }
 
-    // Uploads the frame's UV rect (the captured one from RenderBatcher, or this sprite's own), then draws
-    draw(transform, color, uvRect = null, material = this.getMaterial())
+    // Internal (see Model2D._internalRender()): uploads the frame's UV rect (the captured one from RenderBatcher, or this sprite's own), then draws
+    _internalRender(transform, color, uvRect = null, material = this.getMaterial())
     {
         if (this.isLoaded() === false)
             return;
@@ -462,7 +462,7 @@ class Sprite extends Model2D
         Sprite.#kUVScratch.setXYZW(r.getX(), r.getY(), r.getWidth(), r.getHeight());
         material.setUniform("u_vec1", Sprite.#kUVScratch);
 
-        super.draw(transform, color, null, material);
+        super._internalRender(transform, color, null, material);
     }
 
     // Forgets its material and sequences (the quad is shared); the texture belongs to the caller
