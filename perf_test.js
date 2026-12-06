@@ -3,7 +3,8 @@
 /*
     Performance Test - One of every Model2D type (Rect2D, RoundedRect2D,
     NinePatch2D, Sprite, Text2D, and TextGlyphs2D through the text effects), a
-    grid of rects showing each Alignment turning about its anchor, a Particles2D, every text
+    grid of rects showing each Alignment turning about its anchor, a Particles2D fed by
+    a point, line, circle, ring and cone ParticleEmitter2D, every text
     effect (Wave, Fade, Ease, Scroll), two lit Rect2Ds, two Toggles, two
     CheckBoxes, three Buttons (tap them; see InputManager), a Camera2D
     view of a small world, and render targets: a minimap of that world, a
@@ -147,8 +148,16 @@ const OVERDRAW_SAMPLE_MS = 500;  // How often overdraw is measured
 const MAX_DT = 0.1;              // Seconds; longer frames (e.g. a hidden tab) are clamped
 
 const PARTICLE_CAPACITY = 512;
-const PARTICLE_RATE = 160;       // Emitted per second
-const PARTICLE_BASE = 60;        // The fountain's origin, above its cell's bottom (clear of the label)
+const PARTICLE_RATE = 50;        // Emitted per second, by each of the five emitters
+const PARTICLE_TOP = new Vector2(210, 78);    // The top row's three emitters: this far apart across, and above the item's center
+const PARTICLE_BOTTOM = new Vector2(155, 78); // The bottom row's two: this far either side of the item's center, and below it
+const PARTICLE_RING_FLIP = 3.0;  // Seconds between the ring's outward and inward
+const PARTICLE_SIZE = new Range(14, 28);
+const PARTICLE_CONE_SWING = 0.5;  // Radians either side; the cone's transform turns it back and forth
+const PARTICLE_CONE_SPEED = 0.8;  // Swings (radians of sine) per second
+const EMITTER_LINE_WIDTH = 2;     // The line emitter's line, drawn under its particles
+const EMITTER_TICK_LENGTH = 24;   // Its normal tick, from the line's middle
+const EMITTER_CIRCLE_SEGMENTS = 32; // Pieces in each outline of the circle and ring emitters' circles
 
 // ps_texture.webp is a 1 x 4 strip of frames; each particle steps through 0 - 2 over its life
 const PARTICLE_FRAME_ROWS = 1;
@@ -335,6 +344,7 @@ const Colors = {
     kRay: new Vector4(1.0, 0.85, 0.35, 0.9),
     kRayHit: new Vector4(1.0, 0.30, 0.30, 1.0),
     kSweep: new Vector4(1.0, 0.80, 0.30, 0.22),
+    kEmitterLine: new Vector4(1.0, 1.0, 1.0, 0.7), // The line emitter's line and its normal tick
     kParticles: [new Vector4(1.0, 0.55, 0.20, 1.0), new Vector4(1.0, 0.85, 0.35, 1.0),
                  new Vector4(0.45, 0.75, 1.0, 1.0), new Vector4(0.95, 0.40, 0.70, 1.0)]
 };
@@ -357,8 +367,9 @@ let gIsReady = false;
 let gFrameTS = 0.0;     // This frame's requestAnimationFrame() time in milliseconds (the last frame's until appMain() sets it)
 let gEaseHold = 0.0;    // Seconds the ease holds its end before playing again
 
-// Which page is shown; it changes every PAGE_SECONDS unless paused (P). isTurning: change at the end of this frame.
-let gPages = { current: 0, count: 1, timer: 0.0, isPaused: false, isTurning: false };
+// Which page is shown; it changes every PAGE_SECONDS unless paused (P), or with the left and right arrows.
+// isTurning: change at the end of this frame, by turnStep pages (1 next, -1 previous).
+let gPages = { current: 0, count: 1, timer: 0.0, isPaused: false, isTurning: false, turnStep: 1 };
 
 // Spine's page: B shows and hides the debug lines while it's shown
 let gSpinePage = -1;    // The page the Spine items are on (-1: none loaded)
@@ -580,13 +591,27 @@ function describePlatform()
     return `${os}, ${browser}`;
 }
 
-// P pauses and resumes the page cycle, O toggles the overdraw measuring, B the Spine debug lines, C Spine stress's culling and H the physics debug lines (each on its page)
+/*
+    P pauses and resumes the page cycle, O toggles the overdraw measuring, B the Spine debug lines,
+    C Spine stress's culling and H the physics debug lines (each on its page). The right and left
+    arrows turn to the next and previous page (with the transition), restarting the page's time.
+*/
 window.addEventListener("keydown", (e) => {
     if (e.repeat === true)
         return;
 
     switch (e.code)
     {
+        case KeyCode.kRight:
+        case KeyCode.kLeft:
+            if (gPages.isTurning === false)
+            {
+                gPages.turnStep = (e.code === KeyCode.kRight) ? 1 : -1;
+                gPages.isTurning = true; // After this frame's labels are drawn (see gTransitionDrawable)
+                gPages.timer = 0.0;
+            }
+            break;
+
         case KeyCode.kP:
             gPages.isPaused = !gPages.isPaused;
             break;
@@ -641,9 +666,10 @@ async function loadAssets()
                            Particles2DShaderSource, LitRect2DInstancedShaderSource, LitNormalMapRect2DInstancedShaderSource]);
     buildHud(); // System font, so it's ready now and shows "Loading..." while the textures load
 
-    const [rectTex, circleTex, ninePatchTex, particleTex, brickTex, brickNormalTex, checkTex] = await Promise.all([
+    const [rectTex, circleTex, ballTex, ninePatchTex, particleTex, brickTex, brickNormalTex, checkTex] = await Promise.all([
         TextureManager.load("./textures/test_up.png"),
         TextureManager.load("./textures/circle.png"),
+        TextureManager.load("./textures/circle_64x64.png"), // A ring out to its edges: the physics balls, drawn their full radius
         TextureManager.load("./textures/np_text.png"),
         TextureManager.load("./textures/ps_texture.webp"),
         TextureManager.load("./textures/brickAlbedo.png"),
@@ -654,7 +680,7 @@ async function loadAssets()
     // Spine skeletons (page 4); a failed one is left out (its error is logged)
     const spineData = await Promise.all(SPINE_ITEMS.map((s) => SpineSkeletonData.load(SPINE_JSON, s.name, SPINE_ASSETS + s.atlas + ".atlas")));
 
-    gScene = { textures: { rect: rectTex, circle: circleTex, ninePatch: ninePatchTex, particle: particleTex,
+    gScene = { textures: { rect: rectTex, circle: circleTex, ball: ballTex, ninePatch: ninePatchTex, particle: particleTex,
                            brick: brickTex, brickNormals: brickNormalTex, check: checkTex },
                spineData: spineData };
 }
@@ -724,30 +750,164 @@ function buildScene()
     if (particles.load(PARTICLE_CAPACITY, t.particle) === false)
         console.error("Couldn't load the particles");
 
-    particles.setGravity(0, -520);
-    particles.setEndScale(0.3);
+    particles.setEndScale(0.3); // No gravity, so each shape shows as it emits
     particles.setFrames(PARTICLE_FRAME_ROWS, PARTICLE_FRAME_COLS, PARTICLE_FIRST_FRAME, PARTICLE_LAST_FRAME);
 
-    // A small fountain that stays in its cell: it rises about 200 and spreads about 180 either way
-    let origin = new Vector2();
-    let emitCarry = 0.0; // Particles owed from earlier frames (fractions of one)
+    /*
+        Five ParticleEmitter2Ds feeding the one Particles2D (one draw call), three
+        across the top of the cell and two below, each placed by its own transform:
+            top-left     Point   all the way round
+            top-middle   Line    no normal given, so at right angles to it, facing the screen's center (tick shows it)
+            top-right    Circle  from its edge, straight out
+            bottom-left  Ring    from anywhere in the ring, out along the outer edge's normal or in along
+                                 the inner edge's, switching every PARTICLE_RING_FLIP seconds
+            bottom-right Cone    90 degrees (its widest), turned back and forth by its transform
+        Speeds and lives keep each in its part of the cell. The line, the circle, the
+        ring's inner and outer circles and the cone's bounds (its edges, and an arc as far
+        as a particle can go) are outlined under the particles.
+    */
+    const makeEmitter = (speedMin, speedMax, lifeMin, lifeMax) =>
+    {
+        let emitter = new ParticleEmitter2D(particles);
+        emitter.setRate(PARTICLE_RATE);
+        emitter.setSpeed(speedMin, speedMax);
+        emitter.setLife(lifeMin, lifeMax);
+        emitter.setSize(PARTICLE_SIZE.getMin(), PARTICLE_SIZE.getMax());
+        emitter.setColors(Colors.kParticles);
+        return emitter;
+    };
 
-    items.push({ label: "Particles2D - GPU sprites, frames 0 - 2",
-                 place: (x, y) => origin.setXY(x, (y - ITEM_RAISE) - (CELL_H / 2.0) + PARTICLE_BASE),
+    let pointEmitter = makeEmitter(40, 60, 0.9, 1.2);
+    pointEmitter.setPoint();
+
+    let lineEmitter = makeEmitter(40, 50, 0.9, 1.2);
+    lineEmitter.setLine(-70, 0, 70, 0);
+
+    let circleEmitter = makeEmitter(25, 40, 0.9, 1.2);
+    circleEmitter.setCircle(30);
+
+    let ringEmitter = makeEmitter(20, 30, 0.9, 1.2);
+    ringEmitter.setRing(20, 45, true);
+
+    let coneEmitter = makeEmitter(90, 120, 1.0, 1.2);
+    coneEmitter.setCone(MathDefines.kHalfPi, MathDefines.kHalfPi); // Up, 45 degrees either side
+
+    let pointAt = new Transform2D();
+    let lineAt = new Transform2D();
+    let circleAt = new Transform2D();
+    let ringAt = new Transform2D();
+    let coneAt = new Transform2D();
+    let coneTime = 0.0;
+    let ringTimer = 0.0;
+
+    // The line emitter's line and a tick along the normal it's using, each a 1 x 1 rect from its left middle, scaled
+    let emitterLine = new Rect2D();
+    emitterLine.load(TextureManager.getWhiteTexture(), 1, 1);
+    emitterLine.setAlignment(Alignment.kMiddleLeft);
+
+    let lineDrawAt = new Transform2D();
+    let tickDrawAt = new Transform2D();
+    let lineStart = new Vector2();
+    let lineEnd = new Vector2();
+    let lineNormal = new Vector2();
+
+    const submitEmitterLine = () =>
+    {
+        lineAt.transformPoint(lineEmitter.getLineStart(), lineStart);
+        lineAt.transformPoint(lineEmitter.getLineEnd(), lineEnd);
+
+        const dx = lineEnd.x - lineStart.x;
+        const dy = lineEnd.y - lineStart.y;
+        lineDrawAt.set(lineStart.x, lineStart.y, Math.sqrt((dx * dx) + (dy * dy)), EMITTER_LINE_WIDTH, Math.atan2(dy, dx));
+
+        lineEmitter.getWorldLineNormal(lineAt, lineNormal);
+        tickDrawAt.set(lineStart.x + (dx / 2.0), lineStart.y + (dy / 2.0), EMITTER_TICK_LENGTH, EMITTER_LINE_WIDTH, Math.atan2(lineNormal.y, lineNormal.x));
+
+        gBatcher.submit(emitterLine, lineDrawAt, Layers.kShapes, null, Colors.kEmitterLine);
+        gBatcher.submit(emitterLine, tickDrawAt, Layers.kShapes, null, Colors.kEmitterLine);
+    };
+
+    // One straight piece from (x1, y1) to (x2, y2), both in the emitter's space, placed by at (submit() copies each transform)
+    let segmentAt = new Transform2D();
+    let segmentFrom = new Vector2();
+    let segmentTo = new Vector2();
+
+    const submitEmitterSegment = (at, x1, y1, x2, y2) =>
+    {
+        segmentFrom.setXY(x1, y1);
+        segmentTo.setXY(x2, y2);
+        at.transformPoint(segmentFrom, segmentFrom);
+        at.transformPoint(segmentTo, segmentTo);
+
+        const dx = segmentTo.x - segmentFrom.x;
+        const dy = segmentTo.y - segmentFrom.y;
+        segmentAt.set(segmentFrom.x, segmentFrom.y, Math.sqrt((dx * dx) + (dy * dy)), EMITTER_LINE_WIDTH, Math.atan2(dy, dx));
+        gBatcher.submit(emitterLine, segmentAt, Layers.kShapes, null, Colors.kEmitterLine);
+    };
+
+    // An arc of radius around (0, 0) from angle a0 to a1 (radians), in pieces as many as a full circle's EMITTER_CIRCLE_SEGMENTS would have (at least 1)
+    const submitEmitterArc = (at, radius, a0, a1) =>
+    {
+        const count = Math.max(1, Math.ceil((Math.abs(a1 - a0) / MathDefines.kTwoPi) * EMITTER_CIRCLE_SEGMENTS));
+        const step = (a1 - a0) / count;
+
+        for (let i = 0; i < count; ++i)
+        {
+            const b0 = a0 + (i * step);
+            const b1 = b0 + step;
+            submitEmitterSegment(at, radius * Math.cos(b0), radius * Math.sin(b0), radius * Math.cos(b1), radius * Math.sin(b1));
+        }
+    };
+
+    const submitEmitterCircle = (at, radius) => submitEmitterArc(at, radius, 0.0, MathDefines.kTwoPi);
+
+    // The cone's two edges from its point, closed by an arc as far out as a particle can go (its top speed for its longest life; no gravity here)
+    const submitEmitterCone = (at, emitter) =>
+    {
+        const reach = emitter.getSpeed().getMax() * emitter.getLife().getMax();
+        const a0 = emitter.getConeDirection() - (emitter.getConeAngle() / 2.0);
+        const a1 = emitter.getConeDirection() + (emitter.getConeAngle() / 2.0);
+
+        submitEmitterSegment(at, 0.0, 0.0, reach * Math.cos(a0), reach * Math.sin(a0));
+        submitEmitterSegment(at, 0.0, 0.0, reach * Math.cos(a1), reach * Math.sin(a1));
+        submitEmitterArc(at, reach, a0, a1);
+    };
+
+    items.push({ label: "Particles2D - point, line, circle, ring, cone emitters",
+                 place: (x, y) => {
+                     pointAt.setPosition(x - PARTICLE_TOP.x, y + PARTICLE_TOP.y);
+                     lineAt.setPosition(x, y + PARTICLE_TOP.y);
+                     circleAt.setPosition(x + PARTICLE_TOP.x, y + PARTICLE_TOP.y);
+                     ringAt.setPosition(x - PARTICLE_BOTTOM.x, y - PARTICLE_BOTTOM.y);
+                     coneAt.setPosition(x + PARTICLE_BOTTOM.x, y - (PARTICLE_BOTTOM.y * 2.0) + 8); // The cone's point near its part's bottom
+                 },
                  update: (dt) => {
-                     emitCarry += PARTICLE_RATE * dt;
+                     coneTime += dt;
+                     coneAt.setRotation(PARTICLE_CONE_SWING * Math.sin(coneTime * PARTICLE_CONE_SPEED));
 
-                     while (emitCarry >= 1.0)
+                     ringTimer += dt;
+
+                     if (ringTimer >= PARTICLE_RING_FLIP)
                      {
-                         const color = Colors.kParticles[Math.floor(Math.random() * Colors.kParticles.length)];
-                         particles.emit(origin.x, origin.y, randomRange(-110, 110), randomRange(380, 460),
-                                        randomRange(1.2, 1.6), randomRange(32, 64), color);
-                         emitCarry -= 1.0;
+                         ringTimer -= PARTICLE_RING_FLIP;
+                         ringEmitter.setRingOutward(ringEmitter.isRingOutward() === false);
                      }
 
+                     pointEmitter.update(dt, pointAt);
+                     lineEmitter.update(dt, lineAt);
+                     circleEmitter.update(dt, circleAt);
+                     ringEmitter.update(dt, ringAt);
+                     coneEmitter.update(dt, coneAt);
                      particles.update(dt);
                  },
-                 submit: () => gBatcher.submitDrawable(particles, Layers.kParticles) });
+                 submit: () => {
+                     submitEmitterLine();
+                     submitEmitterCircle(circleAt, circleEmitter.getRadius());
+                     submitEmitterCircle(ringAt, ringEmitter.getRingInner());
+                     submitEmitterCircle(ringAt, ringEmitter.getRingOuter());
+                     submitEmitterCone(coneAt, coneEmitter);
+                     gBatcher.submitDrawable(particles, Layers.kParticles);
+                 } });
 
     // *** Text ***
 
@@ -1123,7 +1283,7 @@ function buildScene()
 
     // *** Physics: page 5 is its own ***
 
-    makePhysicsItems(t.circle).forEach((item, i) => {
+    makePhysicsItems(t.ball).forEach((item, i) => {
         item.startsPage = (i === 0);
         item.isPhysics = true;
         items.push(item);
@@ -2152,7 +2312,8 @@ function makeSpineStressItem(data)
     The physics test items, on one PhysicsBatcher (gPhysics) in screen design units.
     Each builds its bodies in place() (when its slot is known), inside walls of its
     own, so tests never touch. Bodies are PhysicsEntitys drawn with shared white
-    Rect2Ds (and the circle texture for balls); submit() draws them, and the debug
+    Rect2Ds (and circle_64x64.png for balls, a ring out to its edges, so they draw
+    their physics radius); submit() draws them, and the debug
     lines (H) are submitted once for all of them (see submitScene()). Their update()
     runs, and the physics steps, only while page 5 is shown.
 */
@@ -2190,7 +2351,7 @@ function physicsRect(w, h)
     return rect;
 }
 
-// A ball's Rect2D, radius r, from the circle texture (shared like physicsRect())
+// A ball's Rect2D, radius r, from the ball texture (a ring out to its edges, so it's drawn its full radius; shared like physicsRect())
 function physicsDisc(circleTexture, r)
 {
     const key = `disc ${r}`;
@@ -2652,7 +2813,7 @@ const gTransitionDrawable = {
     }
 };
 
-// The next page, with a transition from what's on the canvas now (the scene and labels, before the metrics window)
+// The next or previous page (gPages.turnStep), with a transition from what's on the canvas now (the scene and labels, before the metrics window)
 function turnPage()
 {
     gPages.isTurning = false;
@@ -2663,7 +2824,7 @@ function turnPage()
         gTransitionIndex = (gTransitionIndex + 1) % TRANSITION_TYPES.length;
     }
 
-    gPages.current = (gPages.current + 1) % gPages.count;
+    gPages.current = (gPages.current + gPages.turnStep + gPages.count) % gPages.count; // Wraps both ways
     gStats.pageUsesTargets = false; // The new page shows these lines once it uses them
     gStats.pageUsesCulling = false;
     WGLV.setClearColor(PAGE_BACKGROUNDS[gPages.current % PAGE_BACKGROUNDS.length]);
@@ -2772,6 +2933,7 @@ function updateScene(dt)
         if (gPages.timer >= PAGE_SECONDS)
         {
             gPages.timer = 0.0;
+            gPages.turnStep = 1;
             gPages.isTurning = true; // After this frame's labels are drawn (see gTransitionDrawable)
         }
     }

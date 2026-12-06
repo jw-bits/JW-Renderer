@@ -19,6 +19,8 @@
 */
 class Bounds2D
 {
+    static #kPoint = new Vector2(); // Scratch for transform()
+
     constructor(minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity)
     {
         this.minX = minX;
@@ -146,7 +148,5 @@ class Bounds2D
         p.setXY(maxX, maxY); out.expandByPoint(t.transformPoint(p, p));
         p.setXY(minX, maxY); out.expandByPoint(t.transformPoint(p, p));
         return out;
-    }
-
-    static #kPoint = new Vector2(); // Scratch for transform()
+    }    
 }

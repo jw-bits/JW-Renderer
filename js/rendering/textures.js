@@ -77,6 +77,11 @@ class BaseTexture
     if the texture already exists (loaded, or an image still loading);
     unload() it first.
 
+    load() decodes the image off the main thread (fetch() and
+    createImageBitmap()) where it can, so a large image doesn't stall a frame.
+    On file://, or where that isn't available or fails, it falls back to an
+    Image element on the main thread, with the same result.
+
     A TextureAtlas (below) holds one Texture and names parts of it
     as AtlasSubTextures. Both are BaseTextures, so anything that takes one takes
     the other.
@@ -229,8 +234,68 @@ class Texture extends BaseTexture
 
     // *** Internal Methods ***
 
-    // Loads and uploads an image; resolves to true, or false (unloading) if it can't be loaded
-    #loadImage(url)
+    /*
+        Loads and uploads an image; resolves to true, or false (unloading) if it can't be
+        loaded. Decoded (and flipped) off the main thread with createImageBitmap() where it
+        can; on file://, without createImageBitmap, or if that fails, an Image element
+        loads it on the main thread instead.
+    */
+    async #loadImage(url)
+    {
+        let bitmap = null;
+
+        if (Texture.#canDecodeOffThread() === true)
+            bitmap = await Texture.#decodeBitmap(url, this.#flipY);
+
+        if (this.#url !== url)
+        {
+            if (bitmap !== null)
+                bitmap.close();
+
+            return false; // Unloaded (or reloaded) while it was loading
+        }
+
+        if (bitmap === null)
+            return await this.#loadImageElement(url);
+
+        this.#upload(bitmap, bitmap.width, bitmap.height, false); // Already flipped
+        bitmap.close();
+        this.#isLoaded = true;
+            return true;
+    }
+
+    // True if images can be fetched and decoded off the main thread (not on file://, where fetch() is refused)
+    static #canDecodeOffThread()
+    {
+        return (typeof createImageBitmap === "function" && typeof fetch === "function" && globalThis.location?.protocol !== "file:");
+    }
+
+    // Fetches and decodes an image into an ImageBitmap (flipped if flipY, alpha not premultiplied, as an Image upload); null on any failure
+    static async #decodeBitmap(url, flipY)
+    {
+        try
+        {
+            const response = await fetch(url);
+
+            if (response.ok === false)
+                return null;
+
+            const blob = await response.blob();
+            const options = { premultiplyAlpha: "none" };
+
+            if (flipY === true)
+                options.imageOrientation = "flipY";
+
+            return await createImageBitmap(blob, options);
+        }
+        catch (error)
+        {
+            return null; // Left to the Image element, which logs a real failure
+        }
+    }
+
+    // Loads and uploads an image with an Image element, on the main thread; resolves to true, or false (unloading) if it can't be loaded
+    #loadImageElement(url)
     {
         return new Promise((resolve) => {
             const img = new Image();
@@ -262,13 +327,13 @@ class Texture extends BaseTexture
         });
     }
 
-    // source is an image, canvas, or anything else texImage2D accepts
-    #upload(source, width, height)
+    // source is an image, canvas, ImageBitmap or anything else texImage2D accepts; flipY flips its rows on upload
+    #upload(source, width, height, flipY = this.#flipY)
     {
         const gl = WGLV.context;
 
         gl.bindTexture(gl.TEXTURE_2D, this.#texId);
-        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, this.#flipY);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, flipY);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
         this.#finishUpload(width, height);
     }

@@ -31,6 +31,9 @@
     over its own life. Without it every particle draws the whole texture.
 
         smoke.setFrames(1, 4, 0, 2); // A 1 x 4 strip; frames 0, 1, 2, a third of each life apiece
+
+    To emit from a shape (a point, line, circle, cone or ring) at a steady rate or
+    in bursts, see ParticleEmitter2D below.
 */
 class Particles2D
 {
@@ -315,5 +318,559 @@ class Particles2D
     static #getShader()
     {
         return ShaderManager.get(Particles2DShaderSource);
+    }
+}
+
+// The shape a ParticleEmitter2D emits from (see setPoint(), setLine(), setCircle(), setCone() and setRing())
+class EmitterType
+{
+    static kPoint = 0;   // From one point, in any direction
+    static kLine = 1;    // From anywhere along a line, along its normal
+    static kCircle = 2;  // From a circle's edge, straight out
+    static kCone = 3;    // From the cone's point, in a direction inside the cone
+    static kRing = 4;    // From anywhere between two circles, straight out or straight in
+}
+
+/*
+    ParticleEmitter2D - Emits particles into a Particles2D from a shape, at a
+    steady rate (update()) or all at once (burst()). It only works out where
+    each particle starts and which way it goes, then calls Particles2D.emit();
+    the Particles2D does the rest. Several emitters can feed one Particles2D,
+    so they share its one draw call. The emitter doesn't update the
+    Particles2D: call its update() once a frame yourself.
+
+    Usage:
+        let fountain = new ParticleEmitter2D(sparks);
+        fountain.setCone(MathDefines.kHalfPi, MathUtil.degToRad(40)); // Up, 20 degrees either side
+        fountain.setRate(120);         // Per second
+        fountain.setSpeed(300, 400);   // Design units per second
+        fountain.setLife(1.0, 1.4);    // Seconds
+        fountain.setSize(16, 32);      // Design units across
+        fountain.setColors([Vector4.kWhite]);
+
+        // Each frame
+        fountain.update(dt, transform); // Emits rate * dt particles (fractions carry over)
+        sparks.update(dt);
+
+        fountain.burst(40, transform);  // Or 40 at once
+
+    Shapes are in the emitter's own space. The transform given to update() or
+    burst() places them: its position moves the shape, its rotation turns it
+    (the line, its normal and the cone's direction), and its scale (and shear)
+    stretch it (the line's ends, the circle's and ring's radii). Speeds aren't scaled.
+    Without a transform the shape sits at (0, 0), unturned. Particles keep
+    their start and velocity once emitted, so moving the transform later
+    doesn't move particles already alive.
+
+        Point   Every particle starts at (0, 0) and heads in a random direction, all the way round.
+        Line    Particles start anywhere along (x1, y1) - (x2, y2) and head exactly along its
+                normal. Without a normal, the normal is at right angles to the line (as the
+                transform places it), on the side facing the center of the screen in design
+                units (WGLV.getWidth() / 2, WGLV.getHeight() / 2), worked out at each update()
+                or burst(). If the center is on the line (extended both ways), it's the one
+                with y > 0, or x > 0 if the line is vertical.
+        Circle  Particles start on the circle's edge, at a random point all the way round,
+                and head out along the edge's normal there (straight out from (0, 0)).
+        Cone    Particles start at the cone's point, (0, 0), and head within angle / 2 either
+                side of its direction; angle (the cone's full opening) is at most 90 degrees.
+        Ring    Particles start anywhere between the inner and outer circles around (0, 0),
+                spread evenly over the ring's area, and head along the outer edge's normal
+                (straight out from (0, 0)) or the inner edge's (straight in, toward (0, 0)).
+*/
+class ParticleEmitter2D
+{
+    static #kMaxConeAngle = MathDefines.kHalfPi; // The cone's widest full opening: 90 degrees
+    static #kIdentity = new Transform2D();        // The transform when none is given
+
+    // Scratch for #emitOne()
+    static #kLocal = new Vector2();
+    static #kWorld = new Vector2();
+    static #kOrigin = new Vector2();
+
+    #particles;
+
+    #type;
+    #lineStart;     // Line: its ends, in the emitter's space
+    #lineEnd;
+    #lineNormal;    // Line: unit length in the emitter's space, or null to face the screen's center
+    #radius;        // Circle
+    #coneDirection; // Cone: radians
+    #coneAngle;     // Cone: the full opening, radians
+    #ringInner;     // Ring: its radii, 0 <= inner < outer
+    #ringOuter;
+    #ringIsOutward; // Ring: head out along the outer edge's normal (true) or in along the inner edge's (false)
+
+    #rate;          // Particles per second, for update()
+    #carry;         // Particles owed from earlier updates (a fraction of one)
+    #speed;         // Range: design units per second
+    #life;          // Range: seconds
+    #size;          // Range: design units across
+    #colors;        // Vector4s; each particle picks one at random
+
+    #screenNormal;  // Line without a normal: this update's or burst's normal, in world space
+
+    constructor(_particles)
+    {
+        this.#particles = null;
+
+        this.#type = EmitterType.kPoint;
+        this.#lineStart = new Vector2();
+        this.#lineEnd = new Vector2();
+        this.#lineNormal = null;
+        this.#radius = 0.0;
+        this.#coneDirection = 0.0;
+        this.#coneAngle = 0.0;
+        this.#ringInner = 0.0;
+        this.#ringOuter = 0.0;
+        this.#ringIsOutward = true;
+
+        this.#rate = 0.0;
+        this.#carry = 0.0;
+        this.#speed = new Range(100.0, 100.0);
+        this.#life = new Range(1.0, 1.0);
+        this.#size = new Range(16.0, 16.0);
+        this.#colors = [Vector4.kWhite];
+
+        this.#screenNormal = new Vector2(0.0, 1.0);
+
+        if ((_particles instanceof Particles2D) === false)
+        {
+            console.error("ParticleEmitter2D needs a Particles2D; it won't emit");
+                return;
+        }
+
+        this.#particles = _particles;
+    }
+
+    getParticles() { return this.#particles; }
+    getType() { return this.#type; }
+
+    // *** Shapes ***
+
+    // Emits from (0, 0) in every direction
+    setPoint()
+    {
+        this.#type = EmitterType.kPoint;
+            return true;
+    }
+
+    /*
+        Emits from anywhere along (x1, y1) - (x2, y2), along normal (a Vector2, any
+        length but 0, copied). Without one, at right angles to the line, facing the
+        center of the screen (see the top of this class). Returns false (changing nothing) if
+        the line has no length or the normal is 0.
+    */
+    setLine(x1, y1, x2, y2, normal = null)
+    {
+        const dx = x2 - x1;
+        const dy = y2 - y1;
+
+        if (((dx * dx) + (dy * dy)) < MathDefines.kEpsilon)
+        {
+            console.error("ParticleEmitter2D.setLine() needs a line with some length");
+                return false;
+        }
+
+        let unit = null;
+
+        if (normal !== null)
+        {
+            const length = Math.sqrt((normal.x * normal.x) + (normal.y * normal.y));
+
+            if (Number.isFinite(length) === false || length < MathDefines.kEpsilon)
+            {
+                console.error("ParticleEmitter2D.setLine() needs a normal with some length");
+                    return false;
+            }
+
+            unit = new Vector2(normal.x / length, normal.y / length);
+        }
+
+        this.#lineStart.setXY(x1, y1);
+        this.#lineEnd.setXY(x2, y2);
+        this.#lineNormal = unit;
+        this.#type = EmitterType.kLine;
+            return true;
+    }
+
+    getLineStart() { return this.#lineStart; }
+    getLineEnd() { return this.#lineEnd; }
+    getLineNormal() { return this.#lineNormal; } // Unit length, or null to face the screen's center
+
+    /*
+        The direction a line emitter's particles head, in world space with the shape
+        placed by transform (unit length), written into out and returned: the normal
+        given to setLine() through transform, or, without one, the line's normal on the
+        screen center's side (see the top of this class). (0, 1) if this isn't
+        a line emitter.
+    */
+    getWorldLineNormal(transform = null, out = new Vector2())
+    {
+        const t = (transform !== null) ? transform : ParticleEmitter2D.#kIdentity;
+
+        if (this.#type !== EmitterType.kLine)
+        {
+            out.setXY(0.0, 1.0);
+                return out;
+        }
+
+        if (this.#lineNormal === null)
+        {
+            this.#aimAtScreenCenter(t);
+            out.setXY(this.#screenNormal.x, this.#screenNormal.y);
+                return out;
+        }
+
+        return ParticleEmitter2D.#toWorldDirection(t, this.#lineNormal.x, this.#lineNormal.y, out);
+    }
+
+    // Emits from the edge of a circle of radius (> 0) around (0, 0), outward. Returns false (changing nothing) if radius <= 0.
+    setCircle(radius)
+    {
+        if (Number.isFinite(radius) === false || radius <= 0.0)
+        {
+            console.error("ParticleEmitter2D.setCircle() needs a radius > 0");
+                return false;
+        }
+
+        this.#radius = radius;
+        this.#type = EmitterType.kCircle;
+            return true;
+    }
+
+    getRadius() { return this.#radius; }
+
+    /*
+        Emits from (0, 0) in direction (radians) give or take angle / 2; angle is
+        the cone's full opening, 0 (a single direction) to 90 degrees (PI / 2).
+        Returns false (changing nothing) if angle is outside that.
+    */
+    setCone(direction, angle)
+    {
+        if (Number.isFinite(direction) === false || Number.isFinite(angle) === false ||
+            angle < 0.0 || angle > ParticleEmitter2D.#kMaxConeAngle + MathDefines.kEpsilon)
+        {
+            console.error("ParticleEmitter2D.setCone() needs an angle from 0 to 90 degrees (PI / 2)");
+                return false;
+        }
+
+        this.#coneDirection = direction;
+        this.#coneAngle = Math.min(angle, ParticleEmitter2D.#kMaxConeAngle);
+        this.#type = EmitterType.kCone;
+            return true;
+    }
+
+    getConeDirection() { return this.#coneDirection; }
+    getConeAngle() { return this.#coneAngle; }
+
+    /*
+        Emits from anywhere between circles of innerRadius and outerRadius around
+        (0, 0) (0 <= inner < outer; an inner of 0 fills the disc), out along the outer
+        edge's normal if isOutward, otherwise in along the inner edge's, toward (0, 0).
+        Returns false (changing nothing) if the radii aren't valid.
+    */
+    setRing(innerRadius, outerRadius, isOutward = true)
+    {
+        if (Number.isFinite(innerRadius) === false || Number.isFinite(outerRadius) === false ||
+            innerRadius < 0.0 || innerRadius >= outerRadius)
+        {
+            console.error("ParticleEmitter2D.setRing() needs radii with 0 <= inner < outer");
+                return false;
+        }
+
+        this.#ringInner = innerRadius;
+        this.#ringOuter = outerRadius;
+        this.#ringIsOutward = (isOutward === true);
+        this.#type = EmitterType.kRing;
+            return true;
+    }
+
+    // Which edge's normal the ring's particles follow; keeps the radii. Returns false if this isn't a ring emitter.
+    setRingOutward(isOutward)
+    {
+        if (this.#type !== EmitterType.kRing)
+        {
+            console.error("ParticleEmitter2D.setRingOutward() needs a ring emitter (see setRing())");
+                return false;
+        }
+
+        this.#ringIsOutward = (isOutward === true);
+            return true;
+    }
+
+    getRingInner() { return this.#ringInner; }
+    getRingOuter() { return this.#ringOuter; }
+    isRingOutward() { return this.#ringIsOutward; }
+
+    // *** What's Emitted ***
+
+    // Particles per second for update() (0 or more). Returns false (changing nothing) if negative.
+    setRate(perSecond)
+    {
+        if (Number.isFinite(perSecond) === false || perSecond < 0.0)
+        {
+            console.error("ParticleEmitter2D.setRate() needs a rate of 0 or more");
+                return false;
+        }
+
+        this.#rate = perSecond;
+            return true;
+    }
+
+    getRate() { return this.#rate; }
+
+    // Design units per second, picked between min and max for each particle. Returns false (changing nothing) if min > max or min < 0.
+    setSpeed(min, max = min)
+    {
+        if (min < 0.0)
+        {
+            console.error("ParticleEmitter2D.setSpeed() needs speeds of 0 or more");
+                return false;
+        }
+
+        return this.#speed.set(min, max);
+    }
+
+    // Seconds, picked between min and max for each particle. Returns false (changing nothing) if min > max or min <= 0.
+    setLife(min, max = min)
+    {
+        if (min <= 0.0)
+        {
+            console.error("ParticleEmitter2D.setLife() needs lives > 0");
+                return false;
+        }
+
+        return this.#life.set(min, max);
+    }
+
+    // Design units across, picked between min and max for each particle. Returns false (changing nothing) if min > max or min < 0.
+    setSize(min, max = min)
+    {
+        if (min < 0.0)
+        {
+            console.error("ParticleEmitter2D.setSize() needs sizes of 0 or more");
+                return false;
+        }
+
+        return this.#size.set(min, max);
+    }
+
+    // Read-only Ranges; change them with the setters above
+    getSpeed() { return this.#speed; }
+    getLife() { return this.#life; }
+    getSize() { return this.#size; }
+
+    // Each particle is tinted by one of colors (Vector4s; the list is copied) at random. Returns false (changing nothing) if it's empty.
+    setColors(colors)
+    {
+        if (Array.isArray(colors) === false || colors.length === 0 || colors.every((c) => c instanceof Vector4) === false)
+        {
+            console.error("ParticleEmitter2D.setColors() needs a list of at least one Vector4");
+                return false;
+        }
+
+        this.#colors = colors.slice();
+            return true;
+    }
+
+    getColors() { return this.#colors; }
+
+    // *** Emitting ***
+
+    // Emits rate * dt particles, carrying fractions over to the next update. transform places the shape (see the top of this class).
+    update(dt, transform = null)
+    {
+        if (this.#particles === null || dt <= 0.0)
+            return;
+
+        this.#carry += this.#rate * dt;
+
+        const count = Math.floor(this.#carry);
+
+        if (count === 0)
+            return;
+
+        this.#carry -= count;
+        this.burst(count, transform);
+    }
+
+    // Emits count particles now. transform places the shape (see the top of this class). Returns how many were emitted.
+    burst(count, transform = null)
+    {
+        if (this.#particles === null || count <= 0)
+            return 0;
+
+        const t = (transform !== null) ? transform : ParticleEmitter2D.#kIdentity;
+
+        if (this.#type === EmitterType.kLine && this.#lineNormal === null)
+            this.#aimAtScreenCenter(t);
+
+        let emitted = 0;
+
+        for (let i = 0; i < count; ++i)
+        {
+            if (this.#emitOne(t) === true)
+                ++emitted;
+        }
+
+        return emitted;
+    }
+
+    // Forgets any fraction of a particle owed by update()
+    resetRate() { this.#carry = 0.0; }
+
+    // *** Internal Methods ***
+
+    /*
+        Line without a normal: the world normal at right angles to the line (placed
+        by t) on the screen center's side. With the center on the line (extended
+        both ways), the one with y > 0, or x > 0 if the line is vertical.
+    */
+    #aimAtScreenCenter(t)
+    {
+        let start = ParticleEmitter2D.#kLocal;
+        let end = ParticleEmitter2D.#kWorld;
+        t.transformPoint(this.#lineStart, start);
+        t.transformPoint(this.#lineEnd, end);
+
+        const dx = end.x - start.x;
+        const dy = end.y - start.y;
+        const length = Math.sqrt((dx * dx) + (dy * dy));
+
+        if (length < MathDefines.kEpsilon) // A scale of 0 squashed the line: no side to pick
+        {
+            this.#screenNormal.setXY(0.0, 1.0);
+                return;
+        }
+
+        // The left-hand normal, then flipped if the center's on the other side
+        const nx = -dy / length;
+        const ny = dx / length;
+        const side = (nx * ((WGLV.getWidth() / 2.0) - start.x)) + (ny * ((WGLV.getHeight() / 2.0) - start.y)); // Center's distance from the line
+
+        let isFlipped = (side < 0.0);
+
+        if (Math.abs(side) < MathDefines.kEpsilon)
+            isFlipped = (Math.abs(ny) < MathDefines.kEpsilon) ? (nx < 0.0) : (ny < 0.0);
+
+        if (isFlipped === true)
+            this.#screenNormal.setXY(-nx, -ny);
+        else
+            this.#screenNormal.setXY(nx, ny);
+    }
+
+    // One particle from the shape, placed by t
+    #emitOne(t)
+    {
+        let local = ParticleEmitter2D.#kLocal;   // Where it starts, in the emitter's space
+        let world = ParticleEmitter2D.#kWorld;
+        let dirX = 0.0;                           // Which way it heads, in the emitter's space
+        let dirY = 0.0;
+        let isWorldDir = false;                   // The direction is already in world space (not turned by t)
+
+        switch (this.#type)
+        {
+            case EmitterType.kPoint:
+            {
+                const a = Math.random() * MathDefines.kTwoPi;
+                local.setXY(0.0, 0.0);
+                dirX = Math.cos(a);
+                dirY = Math.sin(a);
+                isWorldDir = true; // Every direction is as likely whatever t's rotation
+                break;
+            }
+
+            case EmitterType.kLine:
+            {
+                const f = Math.random();
+                local.setXY(this.#lineStart.x + ((this.#lineEnd.x - this.#lineStart.x) * f),
+                            this.#lineStart.y + ((this.#lineEnd.y - this.#lineStart.y) * f));
+
+                if (this.#lineNormal !== null)
+                {
+                    dirX = this.#lineNormal.x;
+                    dirY = this.#lineNormal.y;
+                }
+                else
+                {
+                    dirX = this.#screenNormal.x;
+                    dirY = this.#screenNormal.y;
+                    isWorldDir = true;
+                }
+                break;
+            }
+
+            case EmitterType.kCircle:
+            {
+                const a = Math.random() * MathDefines.kTwoPi;
+                dirX = Math.cos(a); // The edge's outward normal there
+                dirY = Math.sin(a);
+                local.setXY(dirX * this.#radius, dirY * this.#radius);
+                break;
+            }
+
+            case EmitterType.kRing:
+            {
+                const a = Math.random() * MathDefines.kTwoPi;
+                const inner2 = this.#ringInner * this.#ringInner;
+                const r = Math.sqrt(inner2 + (Math.random() * ((this.#ringOuter * this.#ringOuter) - inner2))); // Even over the area
+                const c = Math.cos(a);
+                const s = Math.sin(a);
+                local.setXY(c * r, s * r);
+
+                // The outer edge's normal points out; the inner edge's points into the hole
+                dirX = (this.#ringIsOutward === true) ? c : -c;
+                dirY = (this.#ringIsOutward === true) ? s : -s;
+                break;
+            }
+
+            case EmitterType.kCone:
+            {
+                const a = this.#coneDirection + ((Math.random() - 0.5) * this.#coneAngle);
+                local.setXY(0.0, 0.0);
+                dirX = Math.cos(a);
+                dirY = Math.sin(a);
+                break;
+            }
+
+            default:
+                return false;
+        }
+
+        t.transformPoint(local, world);
+
+        if (isWorldDir === false)
+        {
+            ParticleEmitter2D.#toWorldDirection(t, dirX, dirY, local);
+            dirX = local.x;
+            dirY = local.y;
+        }
+
+        const speed = this.#speed.random();
+        const color = this.#colors[Math.floor(Math.random() * this.#colors.length)];
+
+        return this.#particles.emit(world.x, world.y, dirX * speed, dirY * speed, this.#life.random(), this.#size.random(), color);
+    }
+
+    // Direction (x, y) through t's scale, shear and rotation (not its position), back to unit length, written into out and returned. A scale of 0 leaves it unturned.
+    static #toWorldDirection(t, x, y, out)
+    {
+        let origin = ParticleEmitter2D.#kOrigin;
+        origin.setXY(0.0, 0.0);
+        t.transformPoint(origin, origin);
+
+        out.setXY(x, y);
+        t.transformPoint(out, out);
+
+        const tx = out.x - origin.x;
+        const ty = out.y - origin.y;
+        const length = Math.sqrt((tx * tx) + (ty * ty));
+
+        if (length < MathDefines.kEpsilon)
+            out.setXY(x, y);
+        else
+            out.setXY(tx / length, ty / length);
+
+        return out;
     }
 }
