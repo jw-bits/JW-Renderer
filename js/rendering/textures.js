@@ -88,6 +88,10 @@ class BaseTexture
 */
 class Texture extends BaseTexture
 {
+    // Checkerboard RGB
+    static #pixels = new Uint8Array([255, 0, 255, 255, 255, 255, 255, 255,
+                                    255, 255, 255, 255, 255, 0, 255, 255]);
+
     #texId;
     #url;
     #isLoaded;
@@ -96,10 +100,6 @@ class Texture extends BaseTexture
     // Options
     #flipY;
     #hasMipmaps;
-
-    // Checkerboard RGB
-    static #pixels = new Uint8Array([255, 0, 255, 255, 255, 255, 255, 255,
-                                    255, 255, 255, 255, 255, 0, 255, 255]);
 
     constructor(_flipY = true, _makeMipmaps = true)
     {

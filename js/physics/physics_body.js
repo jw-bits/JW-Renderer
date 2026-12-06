@@ -17,6 +17,8 @@
 */
 class PhysicsBody
 {
+    static #kMassData = { mass: 0.0, center: new Vector2(), I: 0.0 };
+
     constructor(entity, batcher, type, x, y, angle)
     {
         this.entity = entity;          // The PhysicsEntity
@@ -224,6 +226,4 @@ class PhysicsBody
         this.batcher._onShapesRebuilt(this);
             return ok;
     }
-
-    static #kMassData = { mass: 0.0, center: new Vector2(), I: 0.0 };
 }

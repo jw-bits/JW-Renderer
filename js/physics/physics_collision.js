@@ -71,6 +71,8 @@ class PhysicsManifoldPoint
 */
 class PhysicsManifold
 {
+    static #kEpsilon = 1e-9;
+
     constructor()
     {
         this.type = PhysicsManifoldType.kNone;
@@ -201,8 +203,6 @@ class PhysicsManifold
         const typeB = (id >> 24) & 0xFF;
             return PhysicsManifold.makeId(indexB, typeB, indexA, typeA);
     }
-
-    static #kEpsilon = 1e-9;
 }
 
 /*
@@ -213,6 +213,12 @@ class PhysicsManifold
 */
 class PhysicsCollide
 {
+    static #kEpsilon = 1e-9;
+    static #kBest = { index: 0, separation: 0.0 };
+    static #kIncident = [{ x: 0.0, y: 0.0, id: -1 }, { x: 0.0, y: 0.0, id: -1 }];
+    static #kClip1 = [{ x: 0.0, y: 0.0, id: -1 }, { x: 0.0, y: 0.0, id: -1 }];
+    static #kClip2 = [{ x: 0.0, y: 0.0, id: -1 }, { x: 0.0, y: 0.0, id: -1 }];
+
     // Two circles
     static circles(manifold, circleA, xfA, circleB, xfB)
     {
@@ -454,12 +460,6 @@ class PhysicsCollide
 
     // *** Internal Methods ***
 
-    static #kEpsilon = 1e-9;
-    static #kBest = { index: 0, separation: 0.0 };
-    static #kIncident = [{ x: 0.0, y: 0.0, id: -1 }, { x: 0.0, y: 0.0, id: -1 }];
-    static #kClip1 = [{ x: 0.0, y: 0.0, id: -1 }, { x: 0.0, y: 0.0, id: -1 }];
-    static #kClip2 = [{ x: 0.0, y: 0.0, id: -1 }, { x: 0.0, y: 0.0, id: -1 }];
-
     static #normalize(v)
     {
         const length = Math.sqrt((v.x * v.x) + (v.y * v.y));
@@ -608,6 +608,17 @@ class PhysicsCollide
 */
 class PhysicsDistance
 {
+    static #kEpsilon = 1e-9;
+    static #kMaxIterations = 20;
+    static #kSaveA = [0, 0, 0];
+    static #kSaveB = [0, 0, 0];
+    static #kDirection = new Vector2();
+    static #kProxyA = { vertices: [], count: 0, radius: 0.0 };
+    static #kProxyB = { vertices: [], count: 0, radius: 0.0 };
+    static #kCache;   // Set in the static {} block at the bottom (made by this class's methods)
+    static #kOutput;
+    static #kSimplex;
+
     /*
         The closest points of proxyA at pose xfA and proxyB at xfB, into out ({
         pointA, pointB: Vector2s, distance, iterations }). useRadii: counts the
@@ -645,7 +656,7 @@ class PhysicsDistance
 
             const d = PhysicsDistance.#searchDirection(simplex);
 
-            if ((d.x * d.x) + (d.y * d.y) < eps * eps)
+            if (d.lengthSquared() < eps * eps)
                 break; // The origin is (numerically) on the simplex
 
             // A new vertex: the support points along the search direction
@@ -761,17 +772,6 @@ class PhysicsDistance
     static makeOutput() { return { pointA: new Vector2(), pointB: new Vector2(), distance: 0.0, iterations: 0 }; }
 
     // *** Internal Methods ***
-
-    static #kEpsilon = 1e-9;
-    static #kMaxIterations = 20;
-    static #kSaveA = [0, 0, 0];
-    static #kSaveB = [0, 0, 0];
-    static #kDirection = { x: 0.0, y: 0.0 };
-    static #kProxyA = { vertices: [], count: 0, radius: 0.0 };
-    static #kProxyB = { vertices: [], count: 0, radius: 0.0 };
-    static #kCache = PhysicsDistance.makeCache();
-    static #kOutput = PhysicsDistance.makeOutput();
-    static #kSimplex = { count: 0, v: [PhysicsDistance.#makeVertex(), PhysicsDistance.#makeVertex(), PhysicsDistance.#makeVertex()] };
 
     // A simplex vertex: a support point on each shape (world), their difference w = B - A, and its weight a
     static #makeVertex()
@@ -892,8 +892,7 @@ class PhysicsDistance
         switch (simplex.count)
         {
             case 1:
-                d.x = -v1.wx;
-                d.y = -v1.wy;
+                d.setXY(-v1.wx, -v1.wy);
                 break;
 
             case 2:
@@ -903,22 +902,15 @@ class PhysicsDistance
                 const sgn = -((ex * v1.wy) - (ey * v1.wx));
 
                 if (sgn > 0.0)
-                {
-                    d.x = -ey;      // The origin is left of the edge
-                    d.y = ex;
-                }
+                    d.setXY(-ey, ex); // The origin is left of the edge
                 else
-                {
-                    d.x = ey;
-                    d.y = -ex;
-                }
+                    d.setXY(ey, -ex);
 
                 break;
             }
 
             default:
-                d.x = 0.0;
-                d.y = 0.0;
+                d.setXY(0.0, 0.0);
                 break;
         }
 
@@ -1117,6 +1109,13 @@ class PhysicsDistance
         v2.a = d123_2 * inv;
         v3.a = d123_3 * inv;
         simplex.count = 3;
+    }
+
+    static
+    {
+        PhysicsDistance.#kCache = PhysicsDistance.makeCache();
+        PhysicsDistance.#kOutput = PhysicsDistance.makeOutput();
+        PhysicsDistance.#kSimplex = { count: 0, v: [PhysicsDistance.#makeVertex(), PhysicsDistance.#makeVertex(), PhysicsDistance.#makeVertex()] };
     }
 }
 
@@ -1362,6 +1361,8 @@ class PhysicsBroadPhase
 */
 class PhysicsContactPair
 {
+    static #kOld = new PhysicsManifold();
+
     constructor(shapeA, shapeB)
     {
         this.shapeA = shapeA;
@@ -1463,6 +1464,4 @@ class PhysicsContactPair
 
     // The other body
     getOther(body) { return (body === this.bodyA) ? this.bodyB : this.bodyA; }
-
-    static #kOld = new PhysicsManifold();
 }

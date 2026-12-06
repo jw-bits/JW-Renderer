@@ -60,14 +60,15 @@
         batcher.setLayerFollowsCamera(Layers.kUI, false);
 
     Culling: setLayerCulled(layer, true) makes submit() skip models on that
-    layer whose box (Model2D.getCullBounds(), the world bounds unless the
+    layer whose box (Model2D._getCullBounds(), the world bounds unless the
     model has a cheaper one, see Skeleton2D.setCullBounds()) is out of view:
     the camera's world rect when the layer follows one, otherwise the design
     area being drawn (ClipSpace.getSurfaceRect(): the screen, or a pushed
     RenderTarget's). The view is taken at submit(), so move the camera (and
     push the target) first. Each view is kept and worked out again only
     when it can have changed (the camera's getVersion(), the surface's rect
-    or scale), so culling costs one box test per model. Clip rects aren't looked at, and
+    or scale), and the box comes from the transform submit() works out to
+    draw with anyway, so culling costs one box test per model. Clip rects aren't looked at, and
     drawing that reaches outside the box (a drop shadow) can vanish a little
     early at the edge. Off by default. getCulledCount() is how many the last
     render() skipped.
@@ -238,8 +239,13 @@ class RenderBatcher
                 return false;
         }
 
-        if (this.#culledLayers[layer] === true && this.#isOutOfView(model, transform, layer) === true)
+        // Worked out once, for culling and to draw with: from the bottom-left corner, not the anchor (see Model2D._internalRender())
+        let e = this.#nextEntry();
+        model.getRenderTransform(transform, e.transform);
+
+        if (this.#culledLayers[layer] === true && this.#isOutOfView(model, e.transform, layer) === true)
         {
+            --this.#poolUsed; // The entry goes back unused (it's the last one taken, and holds no model)
             ++this.#culled;
                 return true; // Submitted; there's just nothing to draw
         }
@@ -256,11 +262,9 @@ class RenderBatcher
             groups.set(key, bucket);
         }
 
-        let e = this.#nextEntry();
         e.model = model;
         e.material = material;
         e.uvRect.copy(model.getUVRect());
-        model.getRenderTransform(transform, e.transform); // From the bottom-left corner, not the anchor (see Model2D._internalRender())
 
         const c = color ?? Vector4.kWhite;
         e.color.set(c);
@@ -528,11 +532,11 @@ class RenderBatcher
         }
     }
 
-    // True if model's cull box at transform misses the view: the camera's world rect if layer follows it, else the surface's design rect
-    #isOutOfView(model, transform, layer)
+    // True if model's cull box drawn with renderTransform (its getRenderTransform()) misses the view: the camera's world rect if layer follows it, else the surface's design rect
+    #isOutOfView(model, renderTransform, layer)
     {
         const view = (this.#camera !== null && this.#ignoresCamera[layer] === false) ? this.#getCameraView() : this.#getSurfaceView();
-            return (model.getCullBounds(transform, RenderBatcher.#kCullBox).intersects(view) === false);
+            return (model._getCullBounds(renderTransform, RenderBatcher.#kCullBox).intersects(view) === false);
     }
 
     /*

@@ -151,6 +151,11 @@ class PhysicsContactConstraint
 
 class PhysicsSolver
 {
+    static #kMaxConditionNumber = 1000.0;
+
+    // The batcher's post-solve call, (pair, constraint) => void, or null
+    postSolve = null;
+
     #tolerances;
     #stack;          // The island walk's
     #bodies;         // This island's bodies, in the order walked
@@ -159,11 +164,6 @@ class PhysicsSolver
     #world;          // Scratch world manifold
     #xfA;            // Scratch poses
     #xfB;
-
-    static #kMaxConditionNumber = 1000.0;
-
-    // The batcher's post-solve call, (pair, constraint) => void, or null
-    postSolve = null;
 
     constructor(tolerances)
     {

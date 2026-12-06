@@ -85,6 +85,10 @@ class Model2D
     static #kUVOffset = new Vector2();
     static #kUVTile = new Vector2();
     static #kRenderTransform = new Transform2D(); // render() and containsPoint(): the transform at the bottom-left corner
+    static #kSinCos = { rotation: 0.0, s: 0.0, c: 1.0 }; // _sinCos(): the last rotation asked for, and its sine and cosine
+
+    // Default sin/cos for a zero rotation
+    static #kNoTurn = Object.freeze({ s: 0.0, c: 1.0 });  // _sinCos(0)
 
     #align;       // Which part of the model sits on the transform's position (the anchor)
     #material;
@@ -159,11 +163,10 @@ class Model2D
         // The anchor to the center, scaled then turned
         const cx = (ox + hw) * sx;
         const cy = (oy + hh) * sy;
-        const s = (r === 0.0) ? 0.0 : Math.sin(r);
-        const c = (r === 0.0) ? 1.0 : Math.cos(r);
+        const sc = Model2D._sinCos(r);
 
-        return out.setPosition(transform.getX() + (cx * c) - (cy * s) - hw,
-                               transform.getY() + (cx * s) + (cy * c) - hh);
+        return out.setPosition(transform.getX() + (cx * sc.c) - (cy * sc.s) - hw,
+                               transform.getY() + (cx * sc.s) + (cy * sc.c) - hh);
     }
 
     // Where the rect's bottom-left corner is placed with transform, before it's scaled and turned about its center (see getRenderTransform()), written into out and returned
@@ -219,20 +222,17 @@ class Model2D
     */
     getWorldBounds(transform, out = new Bounds2D())
     {
-        const t = this.getRenderTransform(transform, Model2D.#kRenderTransform);
-        const hw = this.#width / 2.0;
-        const hh = this.#height / 2.0;
-
-        return Model2D._setTurnedBox(out, t.getX() + hw, t.getY() + hh, hw, hh, t.getScaleX(), t.getScaleY(), t.getRotation());
+        return this.#getRenderBounds(this.getRenderTransform(transform, Model2D.#kRenderTransform), out);
     }
 
     /*
-        The box a RenderBatcher culls the model by when drawn at transform (see
-        RenderBatcher.setLayerCulled()), written into out (a Bounds2D) and returned: an empty
-        box is culled. getWorldBounds() unless a subclass has a cheaper one
-        (Skeleton2D.setCullBounds()).
+        Internal: for RenderBatcher's culling (see RenderBatcher.setLayerCulled()). The box
+        the model is culled by when drawn with renderTransform (getRenderTransform()'s, which
+        the batcher has already worked out), written into out (a Bounds2D) and returned: an
+        empty box is culled. The world bounds unless a subclass has a cheaper box
+        (Skeleton2D.setCullBounds()); a subclass that changes getWorldBounds() overrides it too.
     */
-    getCullBounds(transform, out = new Bounds2D()) { return this.getWorldBounds(transform, out); }
+    _getCullBounds(renderTransform, out = new Bounds2D()) { return this.#getRenderBounds(renderTransform, out); }
 
     // True if RenderBatcher may draw this with its instanced shader when drawn with material (see the top of this file). Subclasses opt in.
     canInstance(material = this.#material) { return false; }
@@ -393,8 +393,9 @@ class Model2D
     */
     static _setTurnedBox(out, centerX, centerY, halfWidth, halfHeight, scaleX, scaleY, rotation)
     {
-        const s = Math.sin(rotation);
-        const c = Math.cos(rotation);
+        const sc = Model2D._sinCos(rotation);
+        const s = sc.s;
+        const c = sc.c;
         const hx = halfWidth * scaleX;
         const hy = halfHeight * scaleY;
         const ex = Math.abs(c * hx) + Math.abs(s * hy);
@@ -402,6 +403,29 @@ class Model2D
 
         out.setMinMax(centerX - ex, centerY - ey, centerX + ex, centerY + ey);
             return out;
+    }
+
+    /*
+        For subclasses and the box maths here: the sine and cosine of rotation (radians), as
+        a shared { s, c }; read them right away. The last rotation's are kept, so a model's
+        render transform and its box at the same rotation cost one Math.sin() and
+        Math.cos() between them; 0 costs none.
+    */
+    static _sinCos(rotation)
+    {
+        if (rotation === 0.0)
+            return Model2D.#kNoTurn;
+
+        let k = Model2D.#kSinCos;
+
+        if (rotation !== k.rotation)
+        {
+            k.rotation = rotation;
+            k.s = Math.sin(rotation);
+            k.c = Math.cos(rotation);
+        }
+
+        return k;
     }
 
     // Texture unit 0 if it's an AtlasSubTexture (see TextureAtlas), else null
@@ -454,6 +478,15 @@ class Model2D
 
     // The part of texture unit 0 to draw: an AtlasSubTexture's UV rect, or the whole texture. Read-only.
     #getTextureUVRect() { return this.#material?.getTexture(0)?.getUVRect() ?? UVRect.kFull; }
+
+    // The world box around the rect drawn with t (a render transform, see getRenderTransform()), written into out and returned
+    #getRenderBounds(t, out)
+    {
+        const hw = this.#width / 2.0;
+        const hh = this.#height / 2.0;
+
+        return Model2D._setTurnedBox(out, t.getX() + hw, t.getY() + hh, hw, hh, t.getScaleX(), t.getScaleY(), t.getRotation());
+    }
 }
 
 /*

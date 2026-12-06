@@ -129,12 +129,13 @@ class TextCanvas
 class TextAtlas
 {
     static kFallbackChar = "?";
-    static #kMaxRowPixels = 2048; // The atlas starts a new row of glyphs past this
 
     // Character presets for the constructor's _glyphs; join them for more than one (e.g. kDigits + ":")
     static kDigits = "0123456789";
     static kAlphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
     static kAscii = String.fromCharCode(...Array.from({ length: 95 }, (_, i) => 32 + i)); // Every printable ASCII character, space (32) - tilde (126)
+
+    static #kMaxRowPixels = 2048; // The atlas starts a new row of glyphs past this
 
     #font;
     #fontSize;

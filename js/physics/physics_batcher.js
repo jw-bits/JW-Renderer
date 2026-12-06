@@ -128,10 +128,6 @@ class PhysicsRayHit
 
 class PhysicsBatcher
 {
-    static #loaded = null;        // The PhysicsBatcher holding the slot, or null
-    static #kStepEpsilon = 1e-6;  // A fraction of a step that still counts as a whole one
-    static #kDebugAt = null;      // Scratch Transform2D for debug lines (made when first needed)
-
     // Debug colors (submitDebug())
     static kStaticColor = Object.freeze(new Vector4(0.5, 0.9, 0.5, 1.0));
     static kKinematicColor = Object.freeze(new Vector4(0.5, 0.6, 1.0, 1.0));
@@ -141,8 +137,13 @@ class PhysicsBatcher
     static kTouchingColor = Object.freeze(new Vector4(1.0, 0.95, 0.35, 1.0));
     static kContactColor = Object.freeze(new Vector4(1.0, 0.3, 0.3, 1.0));
     static kBoxColor = Object.freeze(new Vector4(0.45, 0.45, 0.55, 1.0));
-    static #kDotSize = 8.0;           // Contact points' dots, design units
-    static #kNormalLength = 24.0;     // Their normal lines
+
+    static #loaded = null;        // The PhysicsBatcher holding the slot, or null
+    static #kStepEpsilon = 1e-6;  // A fraction of a step that still counts as a whole one
+    static #kEpsilon = 1e-9;      // Planck's EPSILON: a shorter ray isn't normalized
+    static #kDebugAt = null;      // Scratch Transform2D for debug lines (made when first needed)
+    static #kDotSize = 8.0;       // Contact points' dots, design units
+    static #kNormalLength = 24.0; // Their normal lines
 
     #isLoaded;
     #tolerances;      // PhysicsTolerances for the units per meter
@@ -1653,8 +1654,6 @@ class PhysicsBatcher
 
         return ((shape.getCategory() & (options?.mask ?? 0xFFFF)) !== 0);
     }
-
-    static #kEpsilon = 1e-9;    // Planck's EPSILON: a shorter ray isn't normalized
 
     // *** Debug Drawing ***
 

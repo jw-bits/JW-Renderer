@@ -35,14 +35,14 @@
 */
 class Scene
 {
-    #roots;    // { entity, layer }, in the order added
-    #passes;   // update() / render() / submit() calls running (they can nest)
-    #pending;  // Changes made during a pass: [kind, entity, layer]
-
     static #kAdd = 0;
     static #kRemove = 1;
     static #kSetLayer = 2;
     static #kClear = 3;
+
+    #roots;    // { entity, layer }, in the order added
+    #passes;   // update() / render() / submit() calls running (they can nest)
+    #pending;  // Changes made during a pass: [kind, entity, layer]
 
     constructor()
     {

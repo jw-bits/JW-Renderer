@@ -51,6 +51,9 @@
 */
 class PhysicsEntity extends Entity
 {
+    static #kNoShapes = Object.freeze([]);
+    static #kLocal = new Vector2();     // Scratch for containsPoint()
+
     #body;      // PhysicsBody, or null
     #writing;   // True while the batcher writes the pose (see the top of this file)
     #scratch;   // Transform2D for writes
@@ -616,9 +619,6 @@ class PhysicsEntity extends Entity
     }
 
     // *** Internal Methods ***
-
-    static #kNoShapes = Object.freeze([]);
-    static #kLocal = new Vector2();     // Scratch for containsPoint()
 
     // Inside a solve hook (PhysicsBatcher._isLocked())
     #isLocked() { return (this.#body !== null && this.#body.batcher !== null && this.#body.batcher._isLocked() === true); }

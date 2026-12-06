@@ -32,13 +32,13 @@
 */
 class Transform2D
 {
+    static #kMatA = [0, 0, 0, 0]; // Scratch for multiply(): [a, b, c, d]
+    static #kMatB = [0, 0, 0, 0];
+
     #position;
     #scale;
     #rotation; // Radians
     #shear;    // Radians, counter-clockwise lean of the y axis (see the top of this file)
-
-    static #kMatA = [0, 0, 0, 0]; // Scratch for multiply(): [a, b, c, d]
-    static #kMatB = [0, 0, 0, 0];
 
     constructor(_x = 0.0, _y = 0.0, _scaleX = 1.0, _scaleY = _scaleX, _rotation = 0.0, _shear = 0.0)
     {

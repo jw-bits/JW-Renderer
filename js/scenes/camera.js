@@ -53,6 +53,16 @@
 */
 class Camera2D extends Entity
 {
+    // Shake defaults
+    static #kDefaultTraumaDecay = 1.0;     // Full trauma is gone in 1 second
+    static #kDefaultShakeOffset = 24.0;    // Screen design units
+    static #kDefaultShakeFrequency = 12.0; // Wobbles per second
+
+    // Scratch for the view's center
+    static #kCenter = new Vector2();
+    static #kViewport = new Vector4();
+    static #kWorldPoint = new Vector2();
+
     #zoom;
     #viewport;    // Vector4 (x, y, width, height) in screen design units, or null for the whole view
     #worldBounds;  // Vector4 (x, y, width, height) the view stays inside, or null
@@ -82,16 +92,6 @@ class Camera2D extends Entity
     #builtScale;   // The surface's pixels per design unit it was built for (pixel snapping)
     #version;      // Goes up on every change, so ClipSpace knows to upload again
     #seenWorldVersion; // The world version (Entity) #version last caught up with
-
-    // Shake defaults
-    static #kDefaultTraumaDecay = 1.0;     // Full trauma is gone in 1 second
-    static #kDefaultShakeOffset = 24.0;    // Screen design units
-    static #kDefaultShakeFrequency = 12.0; // Wobbles per second
-
-    // Scratch for the view's center
-    static #kCenter = new Vector2();
-    static #kViewport = new Vector4();
-    static #kWorldPoint = new Vector2();
 
     constructor(_name = "")
     {

@@ -50,6 +50,14 @@
 */
 class PhysicsShape
 {
+    static kOneWayCos = 0.5;    // cos(60 degrees): how close to the direction a landing's normal must be
+
+    // Internal (js/physics): the PhysicsBody it's on, or null once removed
+    body;
+
+    // Internal (js/physics): its PhysicsProxy in the batcher's broad-phase, or null while the body isn't in one
+    proxy;
+
     #type;
     #density;
     #friction;
@@ -61,14 +69,6 @@ class PhysicsShape
     #oneWay;
     #oneWayX;       // oneWayDirection, unit length
     #oneWayY;
-
-    static kOneWayCos = 0.5;    // cos(60 degrees): how close to the direction a landing's normal must be
-
-    // Internal (js/physics): the PhysicsBody it's on, or null once removed
-    body;
-
-    // Internal (js/physics): its PhysicsProxy in the batcher's broad-phase, or null while the body isn't in one
-    proxy;
 
     constructor(type)
     {
@@ -283,6 +283,8 @@ class PhysicsShape
 */
 class PhysicsCircle extends PhysicsShape
 {
+    static #kEpsilon = 1e-9;
+
     // Geometry in the body's space (see the top of this file); read-only outside js/physics
     center;
     radius;
@@ -405,8 +407,6 @@ class PhysicsCircle extends PhysicsShape
 
         return false;
     }
-
-    static #kEpsilon = 1e-9;
 }
 
 /*

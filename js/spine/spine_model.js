@@ -57,7 +57,7 @@
     posing by hand.
 
     Culling: on a RenderBatcher layer with setLayerCulled(), a skeleton is skipped
-    when its getCullBounds() box is out of view. That's the pose's world box
+    when its _getCullBounds() box is out of view. That's the pose's world box
     unless setCullBounds() gives a fixed box in skeleton units (e.g. fitted
     over its animations), which saves working the pose's box out each frame.
     A culled skeleton still moves on and poses in update(); only the draw is
@@ -576,14 +576,18 @@ class Skeleton2D extends Model2D
         return true;
     }
 
-    // The box culling uses (Model2D.getCullBounds()): setCullBounds()' box as drawn at transform, or without one getWorldBounds()
-    getCullBounds(transform, out = new Bounds2D())
+    /*
+        Internal (see Model2D._getCullBounds()): the box culling uses, setCullBounds()' box as
+        drawn with renderTransform, or without one getWorldBounds(). A skeleton has no size,
+        so its render transform is the transform it's drawn at (its origin).
+    */
+    _getCullBounds(renderTransform, out = new Bounds2D())
     {
         if (this.#cullBounds === null || this.isLoaded() === false)
-            return this.getWorldBounds(transform, out);
+            return this.getWorldBounds(renderTransform, out);
 
         out.set(this.#cullBounds);
-            return Skeleton2D.#toWorld(out, transform, out);
+            return Skeleton2D.#toWorld(out, renderTransform, out);
     }
 
     // *** Hit tests ***
@@ -941,8 +945,9 @@ class Skeleton2D extends Model2D
         const sx = transform.getScaleX();
         const sy = transform.getScaleY();
         const r = transform.getRotation();
-        const s = Math.sin(r);
-        const c = Math.cos(r);
+        const sc = Model2D._sinCos(r); // Shared with _setTurnedBox() below: one sin and cos
+        const s = sc.s;
+        const c = sc.c;
         const center = local.getCenter(Skeleton2D.#kBoundsCenter);
         const x = center.x * sx;
         const y = center.y * sy;
