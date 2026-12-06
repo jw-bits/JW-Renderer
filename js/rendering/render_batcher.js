@@ -65,7 +65,9 @@
     the camera's world rect when the layer follows one, otherwise the design
     area being drawn (ClipSpace.getSurfaceRect(): the screen, or a pushed
     RenderTarget's). The view is taken at submit(), so move the camera (and
-    push the target) first. Clip rects aren't looked at, and
+    push the target) first. Each view is kept and worked out again only
+    when it can have changed (the camera's getVersion(), the surface's rect
+    or scale), so culling costs one box test per model. Clip rects aren't looked at, and
     drawing that reaches outside the box (a drop shadow) can vanish a little
     early at the edge. Off by default. getCulledCount() is how many the last
     render() skipped.
@@ -113,24 +115,29 @@ class RenderBatcher
 
     static #kFloatsPerInstance = 15; // Rect (4), scale + rotation (3), color (4), UV rect (4)
     static #kStartCapacity = 64;     // Instances; grows as needed
-    static #kCullView = new Bounds2D(); // Scratch for #isOutOfView()
-    static #kCullBox = new Bounds2D();
+    static #kCullBox = new Bounds2D(); // Scratch for #isOutOfView()
     static #kCameraRect = new Vector4();
+    static #kSurfaceRect = new Vector4();
 
-    #layers;      // Per layer: the submitted entries
-    #groups;      // Per layer: group key (texture key string for instanced, else the Material) -> group number, in order of first submission
+    #groups;      // Per layer: group key (texture key string for instanced, else the Material) -> bucket, in order of first submission
     #drawables;   // Per layer: objects with render(), drawn after the layer's models
     #litLayers;   // Per layer: true if its instanced models are lit
     #ignoresCamera; // Per layer: true if it draws in screen design units whatever the camera
     #culledLayers;  // Per layer: true if submit() skips models out of view
     #culled;        // Models skipped as out of view since the last render()
     #lastCulled;    // ...and by the last render()
+    #cameraView;    // Culling's view for layers following the camera (Bounds2D), and what it was built for (see #getCameraView())
+    #cameraViewFor; // { camera, version, surface (Vector4), scale }
+    #surfaceView;   // Culling's view for the other layers (Bounds2D), and the surface rect it was built for
+    #surfaceViewFor;
     #camera;      // Camera2D the layers follow, or null
     #postRanges;  // { first, last, chain, isRunning }: PostChains around ranges of layers
     #postBegins;  // Per layer: ranges to begin before it, outermost first
     #postEnds;    // Per layer: ranges to end after it, innermost first
     #pool;        // Entry objects reused from frame to frame
     #poolUsed;
+    #buckets;     // Bucket objects ({ entries, isInstanced, instFirst }: one group's entries, in submission order) reused from frame to frame
+    #bucketsUsed;
 
     // Instanced Rect2D drawing; null shader if it couldn't be set up (every model is drawn on its own then)
     #instShader;
@@ -147,7 +154,6 @@ class RenderBatcher
 
     constructor()
     {
-        this.#layers = [];
         this.#groups = [];
         this.#drawables = [];
         this.#litLayers = [];
@@ -155,6 +161,10 @@ class RenderBatcher
         this.#culledLayers = [];
         this.#culled = 0;
         this.#lastCulled = 0;
+        this.#cameraView = new Bounds2D();
+        this.#cameraViewFor = { camera: null, version: -1, surface: new Vector4(NaN, NaN, NaN, NaN), scale: NaN }; // NaN never matches: built on first use
+        this.#surfaceView = new Bounds2D();
+        this.#surfaceViewFor = new Vector4(NaN, NaN, NaN, NaN);
         this.#camera = null;
         this.#postRanges = [];
         this.#postBegins = [];
@@ -162,7 +172,6 @@ class RenderBatcher
 
         for (let i = 0; i < RenderBatcher.kLayerCount; ++i)
         {
-            this.#layers.push([]);
             this.#groups.push(new Map());
             this.#drawables.push([]);
             this.#litLayers.push(false);
@@ -176,6 +185,8 @@ class RenderBatcher
 
         this.#pool = [];
         this.#poolUsed = 0;
+        this.#buckets = [];
+        this.#bucketsUsed = 0;
 
         this.#instShader = null;
         this.#instMesh = new InstancedQuadMesh();
@@ -237,26 +248,24 @@ class RenderBatcher
         const instanced = (this.#instShader !== null && model.canInstance(material) === true);
         const key = instanced ? material.getTextureKey() : material; // Strings and Materials never collide as Map keys
         let groups = this.#groups[layer];
-        let group = groups.get(key);
+        let bucket = groups.get(key);
 
-        if (group === undefined)
+        if (bucket === undefined)
         {
-            group = groups.size;
-            groups.set(key, group);
+            bucket = this.#nextBucket(instanced);
+            groups.set(key, bucket);
         }
 
         let e = this.#nextEntry();
         e.model = model;
         e.material = material;
-        e.group = group;
-        e.instanced = instanced;
         e.uvRect.copy(model.getUVRect());
         model.getDrawTransform(transform, e.transform); // From the bottom-left corner, not the anchor (see Model2D.draw())
 
         const c = color ?? Vector4.kWhite;
         e.color.set(c);
 
-        this.#layers[layer].push(e);
+        bucket.entries.push(e);
             return true;
     }
 
@@ -431,10 +440,10 @@ class RenderBatcher
                 binder.reset(); // The chain may have bound its own
             }
 
-            if (this.#layers[l].length > 0 || this.#drawables[l].length > 0)
+            if (this.#groups[l].size > 0 || this.#drawables[l].length > 0)
             {
                 ClipSpace.setCamera((this.#ignoresCamera[l] === true) ? null : this.#camera);
-                this.#renderModels(this.#layers[l], this.#litLayers[l]);
+                this.#renderModels(this.#groups[l], this.#litLayers[l]);
 
                 for (const d of this.#drawables[l])
                 {
@@ -466,7 +475,6 @@ class RenderBatcher
     {
         for (let l = 0; l < RenderBatcher.kLayerCount; ++l)
         {
-            this.#layers[l].length = 0;
             this.#groups[l].clear();
             this.#drawables[l].length = 0;
         }
@@ -477,7 +485,11 @@ class RenderBatcher
             this.#pool[i].material = null;
         }
 
+        for (let i = 0; i < this.#bucketsUsed; ++i)
+            this.#buckets[i].entries.length = 0;
+
         this.#poolUsed = 0;
+        this.#bucketsUsed = 0;
         this.#culled = 0;
     }
 
@@ -519,22 +531,57 @@ class RenderBatcher
     // True if model's cull box at transform misses the view: the camera's world rect if layer follows it, else the surface's design rect
     #isOutOfView(model, transform, layer)
     {
-        let view = RenderBatcher.#kCullView;
-
-        if (this.#camera !== null && this.#ignoresCamera[layer] === false)
-            view.setFromVector4(this.#camera.getWorldBounds(RenderBatcher.#kCameraRect));
-        else
-            view.setFromVector4(ClipSpace.getSurfaceRect(RenderBatcher.#kCameraRect)); // The canvas, or the RenderTarget being drawn
-
-        return (model.getCullBounds(transform, RenderBatcher.#kCullBox).intersects(view) === false);
+        const view = (this.#camera !== null && this.#ignoresCamera[layer] === false) ? this.#getCameraView() : this.#getSurfaceView();
+            return (model.getCullBounds(transform, RenderBatcher.#kCullBox).intersects(view) === false);
     }
+
+    /*
+        The camera's world rect as a Bounds2D, built again only when it could differ: another
+        camera, a camera change (getVersion()), or another surface rect or scale (with no
+        viewport set the camera sees the whole surface, and pixel snapping uses its scale).
+    */
+    #getCameraView()
+    {
+        const camera = this.#camera;
+        const version = camera.getVersion();
+        const surface = ClipSpace.getSurfaceRect(RenderBatcher.#kSurfaceRect);
+        const scale = ClipSpace.getSurfaceScale();
+        let built = this.#cameraViewFor;
+
+        if (camera !== built.camera || version !== built.version || scale !== built.scale || RenderBatcher.#isSameRect(surface, built.surface) === false)
+        {
+            this.#cameraView.setFromVector4(camera.getWorldBounds(RenderBatcher.#kCameraRect));
+            built.camera = camera;
+            built.version = version;
+            built.scale = scale;
+            built.surface.set(surface);
+        }
+
+        return this.#cameraView;
+    }
+
+    // The surface's design rect (the canvas, or the RenderTarget being drawn) as a Bounds2D, built again only when it changes
+    #getSurfaceView()
+    {
+        const surface = ClipSpace.getSurfaceRect(RenderBatcher.#kSurfaceRect);
+
+        if (RenderBatcher.#isSameRect(surface, this.#surfaceViewFor) === false)
+        {
+            this.#surfaceView.setFromVector4(surface);
+            this.#surfaceViewFor.set(surface);
+        }
+
+        return this.#surfaceView;
+    }
+
+    static #isSameRect(a, b) { return (a.x === b.x && a.y === b.y && a.z === b.z && a.w === b.w); }
 
     // True if anything was submitted on layers first - last
     #hasAnything(first, last)
     {
         for (let l = first; l <= last; ++l)
         {
-            if (this.#layers[l].length > 0 || this.#drawables[l].length > 0)
+            if (this.#groups[l].size > 0 || this.#drawables[l].length > 0)
                 return true;
         }
 
@@ -542,24 +589,21 @@ class RenderBatcher
     }
 
     /*
-        Sorts each layer into its groups, writes every instanced entry's values into
-        #instData (each group's run starting at its first entry's instFirst), and
-        uploads them all at once.
+        Writes every instanced bucket's values into #instData, each bucket's run starting
+        at its instFirst, and uploads them all at once. Buckets are already grouped
+        and in submission order (see submit()), so nothing is sorted. Runs go in the
+        order buckets were first used, whatever their layer: each group draws only its own.
     */
     #uploadInstances()
     {
         let total = 0; // Stays 0 without the instanced shader: nothing is instanced
 
-        for (const list of this.#layers)
+        for (let b = 0; b < this.#bucketsUsed; ++b)
         {
-            // Stable sort: groups in order of first submission, submission order kept inside each group
-            list.sort((a, b) => a.group - b.group);
+            const bucket = this.#buckets[b];
 
-            for (const e of list)
-            {
-                if (e.instanced === true)
-                    ++total;
-            }
+            if (bucket.isInstanced === true)
+                total += bucket.entries.length;
         }
 
         if (total === 0)
@@ -571,18 +615,19 @@ class RenderBatcher
         let o = 0;
         let first = 0;
 
-        for (const list of this.#layers)
+        for (let b = 0; b < this.#bucketsUsed; ++b)
         {
+            const bucket = this.#buckets[b];
+
+            if (bucket.isInstanced === false)
+                continue;
+
+            const list = bucket.entries;
+            bucket.instFirst = first; // Where its run starts
+
             for (let i = 0; i < list.length; ++i)
             {
                 const e = list[i];
-
-                if (e.instanced === false)
-                    continue;
-
-                if (i === 0 || list[i - 1].group !== e.group)
-                    e.instFirst = first; // A group's first entry: where its run starts
-
                 const m = e.model;
                 const t = e.transform;
 
@@ -608,29 +653,16 @@ class RenderBatcher
         this.#instMesh.updateInstanceData(d, 0, o);
     }
 
-    // Draws one layer's models (sorted into groups by #uploadInstances()); lit lights the instanced groups
-    #renderModels(list, lit)
+    // Draws one layer's models, group by group in order of first submission; lit lights the instanced groups
+    #renderModels(groups, lit)
     {
-        if (list.length === 0)
-            return;
-
-        let i = 0;
-
-        while (i < list.length)
+        // Each bucket is one group: all instanced with the same textures, or all the same Material drawn one at a time
+        for (const bucket of groups.values())
         {
-            // One group: all instanced with the same textures, or all the same Material drawn one at a time
-            const group = list[i].group;
-            let end = i + 1;
-
-            while (end < list.length && list[end].group === group)
-                ++end;
-
-            if (list[i].instanced === true)
-                this.#drawInstanced(list, i, end, lit);
+            if (bucket.isInstanced === true)
+                this.#drawInstanced(bucket, lit);
             else
-                this.#drawEach(list, i, end);
-
-            i = end;
+                this.#drawEach(bucket.entries);
         }
     }
 
@@ -639,12 +671,24 @@ class RenderBatcher
         if (this.#poolUsed === this.#pool.length)
         {
             this.#pool.push({
-                model: null, material: null, group: 0, instanced: false, instFirst: 0,
+                model: null, material: null,
                 transform: new Transform2D(), color: new Vector4(), uvRect: new UVRect()
             });
         }
 
         return this.#pool[this.#poolUsed++];
+    }
+
+    // An empty bucket for a new group, reused from the pool
+    #nextBucket(isInstanced)
+    {
+        if (this.#bucketsUsed === this.#buckets.length)
+            this.#buckets.push({ entries: [], isInstanced: false, instFirst: 0 });
+
+        let bucket = this.#buckets[this.#bucketsUsed++];
+        bucket.isInstanced = isInstanced;
+        bucket.instFirst = 0;
+            return bucket;
     }
 
     /*
@@ -653,11 +697,12 @@ class RenderBatcher
         no bind; the binder forgets what's bound after it, so the next model binds again.
         Consecutive ones with the same Model2D.getBatchDrawer() are drawn by it together.
     */
-    #drawEach(list, start, end)
+    #drawEach(list)
     {
+        const end = list.length;
         let isBound = false;
 
-        for (let i = start; i < end; ++i)
+        for (let i = 0; i < end; ++i)
         {
             const e = list[i];
 
@@ -703,10 +748,11 @@ class RenderBatcher
     }
 
     // Draws quads sharing textures and samplers in one instanced call, from the values #uploadInstances() sent; lit uses a lit shader
-    #drawInstanced(list, start, end, lit)
+    #drawInstanced(bucket, lit)
     {
         // Any Material in the group has the same textures and samplers; bind just those, then the instanced shader
-        const material = list[start].material;
+        const list = bucket.entries;
+        const material = list[0].material;
         let shader = this.#instShader;
 
         if (lit === true)
@@ -720,7 +766,7 @@ class RenderBatcher
         this.#binder.bindMaterial(material, false);
         this.#binder.bindShader(shader); // Positions reach the screen through the Frame block (ClipSpace)
 
-        this.#instMesh.render(end - start, list[start].instFirst);
+        this.#instMesh.render(list.length, bucket.instFirst);
 
         ++this.#drawCalls;
     }
