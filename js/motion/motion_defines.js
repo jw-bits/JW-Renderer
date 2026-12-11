@@ -99,10 +99,12 @@ class MotionParams
 
     #channels; // MotionChannel flags moved
     #timings;  // Per channel, in #kKeys order: { duration (seconds), easing (Easing type) }
+    #duration; // Seconds: the longest moved channel's, kept by #updateDuration() as it's read several times a frame
 
     constructor(_params = null)
     {
         this.#channels = MotionChannel.kNone;
+        this.#duration = 0.0;
         this.#timings = MotionParams.#kKeys.map(() => ({ duration: 0.0, easing: Easing.kLinear }));
 
         if (_params !== null)
@@ -143,7 +145,8 @@ class MotionParams
                 this.#setTiming(i, t.duration, t.easing ?? Easing.kLinear);
         }
 
-        return true;
+        this.#updateDuration();
+            return true;
     }
 
     // Moves one channel (a single MotionChannel) over duration seconds
@@ -161,11 +164,16 @@ class MotionParams
             return false;
 
         this.#setTiming(i, duration, easing);
+        this.#updateDuration();
             return true;
     }
 
     // Stops moving the MotionChannel flags in channels
-    clear(channels = MotionChannel.kAll) { this.#channels &= ~channels; }
+    clear(channels = MotionChannel.kAll)
+    {
+        this.#channels &= ~channels;
+        this.#updateDuration();
+    }
 
     getChannels() { return this.#channels; }
 
@@ -174,18 +182,7 @@ class MotionParams
     getChannelEasing(channel) { return this.#timingOf(channel)?.easing ?? Easing.kLinear; }
 
     // Seconds: the longest moved channel's duration
-    getDuration()
-    {
-        let longest = 0.0;
-
-        for (let i = 0; i < MotionParams.#kChannels.length; ++i)
-        {
-            if ((this.#channels & MotionParams.#kChannels[i]) !== 0)
-                longest = Math.max(longest, this.#timings[i].duration);
-        }
-
-        return longest;
-    }
+    getDuration() { return this.#duration; }
 
     // Eased progress of a moved channel seconds in: 0 at the start, 1 from its duration on (Back / Elastic overshoot in between)
     getProgress(channel, seconds)
@@ -205,6 +202,18 @@ class MotionParams
         this.#timings[i].duration = duration;
         this.#timings[i].easing = easing;
         this.#channels |= MotionParams.#kChannels[i];
+    }
+
+    // Works out #duration again; called whenever a channel's timing is set or cleared
+    #updateDuration()
+    {
+        this.#duration = 0.0;
+
+        for (let i = 0; i < MotionParams.#kChannels.length; ++i)
+        {
+            if ((this.#channels & MotionParams.#kChannels[i]) !== 0)
+                this.#duration = Math.max(this.#duration, this.#timings[i].duration);
+        }
     }
 
     // The timing of a moved single channel, or null
