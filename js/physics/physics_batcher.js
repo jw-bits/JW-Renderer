@@ -70,7 +70,7 @@
     dropped: its boxes parted, a filter changed, or a shape or body removed)
     queues a begin or an end. After the steps, before the poses are written,
     each goes to both entities' _onContactBegin() / _onContactEnd() with a
-    PhysicsContact (see physics_contact.js), in order. A handler's adds and
+    PhysicsContact (see physics_utils.js), in order. A handler's adds and
     removes wait as usual, and the ends a removal makes go out in the same
     pass. Outside update(), a removal's ends go out at once. unload() makes
     none.
@@ -165,7 +165,7 @@ class PhysicsBatcher
     #findPairs;       // A shape was added or placed: look for new pairs before the next step's checks
     #aabb1;           // Scratch boxes for the broad-phase
     #aabb2;
-    #xf0;             // Scratch pose (#sweepStart())
+    #xf0;             // Scratch PhysicsPose: where a body's step started (#stepOnce())
     #onNewPair;       // The broad-phase's addPair callback
     #events;          // Contact events waiting to be handed out: { isBegin, shapeA, shapeB, bodyA, bodyB, manifold, isSensor }
     #eventPool;       // Spent events, for reuse
@@ -220,7 +220,7 @@ class PhysicsBatcher
         this.#findPairs = false;
         this.#aabb1 = { minX: 0.0, minY: 0.0, maxX: 0.0, maxY: 0.0 };
         this.#aabb2 = { minX: 0.0, minY: 0.0, maxX: 0.0, maxY: 0.0 };
-        this.#xf0 = { p: new Vector2(), qs: 0.0, qc: 1.0 };
+        this.#xf0 = new PhysicsPose();
         this.#onNewPair = (proxyA, proxyB) => this.#addPair(proxyA.shape, proxyB.shape);
         this.#events = [];
         this.#eventPool = [];
@@ -228,8 +228,8 @@ class PhysicsBatcher
         this.#dispatching = false;
         this.#holds = 0;
         this.#debugTouching = new Set();
-        this.#debugXfA = { p: new Vector2(), qs: 0.0, qc: 1.0 };
-        this.#debugXfB = { p: new Vector2(), qs: 0.0, qc: 1.0 };
+        this.#debugXfA = new PhysicsPose();
+        this.#debugXfB = new PhysicsPose();
         this.#debugWorld = PhysicsManifold.makeWorld();
         this.#solver = new PhysicsSolver(this.#tolerances);
         this.#timeStep = new PhysicsStep();
@@ -243,7 +243,7 @@ class PhysicsBatcher
         this.#queryLocal = new Vector2();
         this.#queryPoint = new Vector2();
         this.#queryBounds = new Bounds2D();
-        this.#queryXf = { p: new Vector2(), qs: 0.0, qc: 1.0 };
+        this.#queryXf = new PhysicsPose();
         this.#pickShapes = [];
         this.#solver.postSolve = (pair, constraint) => this.#postSolve(pair, constraint);
     }
@@ -604,7 +604,7 @@ class PhysicsBatcher
             const shape = p.shape;
             let value = maxFraction;
 
-            if (shape.rayCast(hit, p1, p2, maxFraction, shape.body) === true)
+            if (shape.rayCast(hit, p1, p2, maxFraction, shape.body.xf) === true)
             {
                 const f = hit.fraction;
                 point.setXY(((1.0 - f) * p1.x) + (f * p2.x), ((1.0 - f) * p1.y) + (f * p2.y));
@@ -658,9 +658,9 @@ class PhysicsBatcher
                 return true;
 
             // The point into the body's space
-            const b = shape.body;
-            const dx = point.x - b.p.x, dy = point.y - b.p.y;
-            local.setXY((b.qc * dx) + (b.qs * dy), (-b.qs * dx) + (b.qc * dy));
+            const xf = shape.body.xf;
+            const dx = point.x - xf.p.x, dy = point.y - xf.p.y;
+            local.setXY((xf.qc * dx) + (xf.qs * dy), (-xf.qs * dx) + (xf.qc * dy));
 
             if (shape.containsPoint(local) === true)
                 out.push(shape);
@@ -692,16 +692,13 @@ class PhysicsBatcher
         const w = Math.max(bounds.maxX - bounds.minX, slop);
         const h = Math.max(bounds.maxY - bounds.minY, slop);
         const area = new PhysicsPolygon(PhysicsPolygon.boxPoints(w, h));
-        const xf = this.#queryXf;
+        const xf = this.#queryXf.set((bounds.minX + bounds.maxX) * 0.5, (bounds.minY + bounds.maxY) * 0.5, 0.0);
 
-        xf.p.setXY((bounds.minX + bounds.maxX) * 0.5, (bounds.minY + bounds.maxY) * 0.5);
-        xf.qs = 0.0;
-        xf.qc = 1.0;
         out.length = 0;
 
         this.overlapBoxesAABB(bounds, (shape) =>
         {
-            if (PhysicsBatcher.#passesFilter(shape, options) === true && PhysicsDistance.testOverlap(shape, shape.body, area, xf) === true)
+            if (PhysicsBatcher.#passesFilter(shape, options) === true && PhysicsDistance.testOverlap(shape, shape.body.xf, area, xf) === true)
                 out.push(shape);
 
             return true;
@@ -852,9 +849,7 @@ class PhysicsBatcher
                 return;
         }
 
-        this.#bodies.push(body);
-        body.isAdded = true;
-        this.#attachCollision(body);
+        this.#insertBody(body);
     }
 
     // PhysicsEntity.removeBody(): left out at once, out of the list now or once the update ends
@@ -871,10 +866,7 @@ class PhysicsBatcher
                 return;
         }
 
-        const i = this.#bodies.indexOf(body);
-
-        if (i !== -1)
-            this.#bodies.splice(i, 1);
+        PhysicsBatcher.#removeFrom(this.#bodies, body);
 
         const j = this.#pending.findIndex(([, b]) => b === body);
 
@@ -902,12 +894,7 @@ class PhysicsBatcher
 
         try
         {
-            for (const pair of body.pairs.slice())
-            {
-                if (pair.shapeA === shape || pair.shapeB === shape)
-                    this.#destroyPair(pair);
-            }
-
+            this.#forEachPairOf(shape, (pair) => this.#destroyPair(pair));
             this.#broadPhase.destroyProxy(shape.proxy);
             shape.proxy = null;
         }
@@ -923,31 +910,15 @@ class PhysicsBatcher
     // PhysicsShape.setOptions(): shape's filter changed: its pairs are checked again, and its box looked at for new ones, at the next step (Fixture.refilter())
     _refilter(shape)
     {
-        if (shape.body === null || shape.body.isAdded === false)
-            return;
-
-        for (const pair of shape.body.pairs)
-        {
-            if (pair.shapeA === shape || pair.shapeB === shape)
-                pair.needsFilter = true;
-        }
-
-        if (shape.proxy !== null)
+        if (this.#forEachPairOf(shape, (pair) => { pair.needsFilter = true; }) === true && shape.proxy !== null)
             this.#broadPhase.touchProxy(shape.proxy);
     }
 
     // PhysicsShape.setOptions(): shape's friction or restitution changed: its pairs mix them again at once
-    _remix(shape)
-    {
-        if (shape.body === null || shape.body.isAdded === false)
-            return;
+    _remix(shape) { this.#forEachPairOf(shape, (pair) => pair.remix()); }
 
-        for (const pair of shape.body.pairs)
-        {
-            if (pair.shapeA === shape || pair.shapeB === shape)
-                pair.remix();
-        }
-    }
+    // PhysicsShape.setOptions(): shape became a sensor or stopped being one: its pairs' cached flag follows at once
+    _onSensorChanged(shape) { this.#forEachPairOf(shape, (pair) => pair.resetSensor()); }
 
     // PhysicsBody.rebuildShapes(): the shapes changed size, so the body's pairs start over and its boxes are made again
     _onShapesRebuilt(body)
@@ -986,15 +957,7 @@ class PhysicsBatcher
         }
 
         // Bodies placed since the last update (teleports, re-placed static bodies, kinematic targets reached): their boxes follow
-        for (const body of bodies)
-        {
-            if (body.isAdded === true && body.needsSync === true)
-            {
-                this.#synchronizeShapes(body, body, false);
-                body.needsSync = false;
-                this.#findPairs = true;
-            }
-        }
+        this.#catchUp();
 
         // How many steps this frame
         const h = this.#step;
@@ -1116,18 +1079,18 @@ class PhysicsBatcher
             if (b.isAdded === false || b.type === PhysicsBodyType.kStatic)
                 continue;
 
-            b.prevX = b.p.x;
-            b.prevY = b.p.y;
+            b.prevX = b.xf.p.x;
+            b.prevY = b.xf.p.y;
             b.prevA = b.a;
         }
 
         this.#solver.solveWorld(this.#bodies, this.#pairs, step, this.#gravity, this.#solveContacts);
 
-        // The solved bodies' boxes follow, over the whole step (Body.synchronizeFixtures())
+        // The solved bodies' boxes follow, over the whole step from where it started (Body.synchronizeFixtures(), Sweep.getTransform(xf, 0))
         for (const b of this.#bodies)
         {
             if (b.isAdded === true && b.islandFlag === true && b.type !== PhysicsBodyType.kStatic)
-                this.#synchronizeShapes(b, this.#sweepStart(b), true);
+                this.#synchronizeShapes(b, this.#xf0.setFromCenter(b.c0, b.a0, b.localCenter), true);
         }
 
         this.#findNewPairs();
@@ -1173,7 +1136,7 @@ class PhysicsBatcher
     {
         const a = this.#aabb1;
 
-        shape.computeAABB(a, body);
+        shape.computeAABB(a, body.xf);
         shape.proxy = this.#broadPhase.createProxy(shape, a.minX, a.minY, a.maxX, a.maxY);
         this.#findPairs = true;
     }
@@ -1183,8 +1146,8 @@ class PhysicsBatcher
     {
         const a1 = this.#aabb1;
         const a2 = this.#aabb2;
-        const dx = swept ? body.p.x - xf1.p.x : 0.0;
-        const dy = swept ? body.p.y - xf1.p.y : 0.0;
+        const dx = swept ? body.xf.p.x - xf1.p.x : 0.0;
+        const dy = swept ? body.xf.p.y - xf1.p.y : 0.0;
 
         for (const shape of body.shapes)
         {
@@ -1192,7 +1155,7 @@ class PhysicsBatcher
                 continue;
 
             shape.computeAABB(a1, xf1);
-            shape.computeAABB(a2, body);
+            shape.computeAABB(a2, body.xf);
             this.#broadPhase.moveProxy(shape.proxy, Math.min(a1.minX, a2.minX), Math.min(a1.minY, a2.minY),
                                        Math.max(a2.maxX, a1.maxX), Math.max(a2.maxY, a1.maxY), dx, dy);
         }
@@ -1259,14 +1222,23 @@ class PhysicsBatcher
         }
 
         pair.isAlive = false;
+        PhysicsBatcher.#removeFrom(pair.bodyA.pairs, pair);
+        PhysicsBatcher.#removeFrom(pair.bodyB.pairs, pair);
+    }
 
-        for (const body of [pair.bodyA, pair.bodyB])
+    // Calls fn(pair) for each pair holding shape, over a copy of its body's list (so fn may drop pairs). Returns false (calling nothing) if its body isn't added.
+    #forEachPairOf(shape, fn)
+    {
+        if (shape.body === null || shape.body.isAdded === false)
+            return false;
+
+        for (const pair of shape.body.pairs.slice())
         {
-            const i = body.pairs.indexOf(pair);
-
-            if (i !== -1)
-                body.pairs.splice(i, 1);
+            if (pair.shapeA === shape || pair.shapeB === shape)
+                fn(pair);
         }
+
+        return true;
     }
 
     // *** Contact Events ***
@@ -1518,7 +1490,7 @@ class PhysicsBatcher
         const world = this.#debugWorld;
         const dir = this.#oneWayDir;
 
-        pair.manifold.getWorldManifold(world, pair.bodyA, pair.shapeA.radius, pair.bodyB, pair.shapeB.radius);
+        pair.manifold.getWorldManifold(world, pair.bodyA.xf, pair.shapeA.radius, pair.bodyB.xf, pair.shapeB.radius);
 
         const nx = world.normal.x;  // From A to B
         const ny = world.normal.y;
@@ -1542,18 +1514,6 @@ class PhysicsBatcher
         return false;
     }
 
-    // body's pose where its last step started (Sweep.getTransform(xf, 0)), into the scratch pose, which is returned
-    #sweepStart(body)
-    {
-        const xf = this.#xf0;
-        const lc = body.localCenter;
-
-        xf.qs = Math.sin(body.a0);
-        xf.qc = Math.cos(body.a0);
-        xf.p.setXY(body.c0.x - ((xf.qc * lc.x) - (xf.qs * lc.y)), body.c0.y - ((xf.qs * lc.x) + (xf.qc * lc.y)));
-            return xf;
-    }
-
     #applyPending()
     {
         const pending = this.#pending;
@@ -1565,23 +1525,28 @@ class PhysicsBatcher
 
         for (const [isAdd, body] of pending)
         {
-            if (isAdd === true)
-            {
-                if (body.batcher === this && body.entity._hasBody(body) === true && this.#bodies.includes(body) === false)
-                {
-                    this.#bodies.push(body);
-                    body.isAdded = true;
-                    this.#attachCollision(body);
-                }
-            }
-            else
-            {
-                const i = this.#bodies.indexOf(body);
-
-                if (i !== -1)
-                    this.#bodies.splice(i, 1);
-            }
+            if (isAdd === false)
+                PhysicsBatcher.#removeFrom(this.#bodies, body);
+            else if (body.batcher === this && body.entity._hasBody(body) === true && this.#bodies.includes(body) === false)
+                this.#insertBody(body);
         }
+    }
+
+    // body into the list (in the order added) and its shapes into the broad-phase
+    #insertBody(body)
+    {
+        this.#bodies.push(body);
+        body.isAdded = true;
+        this.#attachCollision(body);
+    }
+
+    // Takes item out of list, if it's there (keeping the rest in order)
+    static #removeFrom(list, item)
+    {
+        const i = list.indexOf(item);
+
+        if (i !== -1)
+            list.splice(i, 1);
     }
 
     #detach(body)
@@ -1593,14 +1558,14 @@ class PhysicsBatcher
 
     // *** Queries ***
 
-    // Bodies placed since the last update (teleports): their boxes follow now, as #run() would, so a query sees them where they are
+    // Bodies placed since the last update (teleports, re-placed static bodies, kinematic targets reached): their boxes follow now. #run() calls it first, and so does each query, so it sees them where they are.
     #catchUp()
     {
         for (const body of this.#bodies)
         {
             if (body.isAdded === true && body.needsSync === true)
             {
-                this.#synchronizeShapes(body, body, false);
+                this.#synchronizeShapes(body, body.xf, false);
                 body.needsSync = false;
                 this.#findPairs = true;
             }
@@ -1748,8 +1713,9 @@ class PhysicsBatcher
             if (pair.isAlive === false || pair.isTouching === false || pair.manifold.pointCount === 0)
                 continue;
 
-            PhysicsBatcher.#drawnPose(pair.bodyA, xfA);
-            PhysicsBatcher.#drawnPose(pair.bodyB, xfB);
+            // The Entities' drawn (blended) world poses
+            xfA.setFromTransform(pair.bodyA.entity.getWorldTransform());
+            xfB.setFromTransform(pair.bodyB.entity.getWorldTransform());
             pair.manifold.getWorldManifold(world, xfA, pair.shapeA.radius, xfB, pair.shapeB.radius);
 
             for (let i = 0; i < world.pointCount; ++i)
@@ -1783,16 +1749,6 @@ class PhysicsBatcher
         }
 
         return count;
-    }
-
-    // body's Entity's drawn (blended) world pose, into xf ({ p, qs, qc })
-    static #drawnPose(body, xf)
-    {
-        const t = body.entity.getWorldTransform();
-
-        xf.p.setXY(t.getX(), t.getY());
-        xf.qs = Math.sin(t.getRotation());
-        xf.qc = Math.cos(t.getRotation());
     }
 
     #buildDebugLine()

@@ -30,6 +30,14 @@
         fade.setColors(Vector4.kWhite, new Vector4(1, 1, 1, 0));
         piece.addMotion().add("fade", fade);
 
+    Tint: setTints() does the same for the tint channel, written to the
+    Entity's tint, which colors everything under it too (see
+    Entity.setTint()). So this fades a whole ship out:
+
+        let fade = new MotionAction(null, null, { tint: { duration: 0.5 } });
+        fade.setTints(Vector4.kWhite, new Vector4(1, 1, 1, 0));
+        ship.addMotion().add("fade", fade);
+
     Each part is blended on its own, with the channel's easing; Back and
     Elastic overshoot is clamped to 0 - 1 when it's written to the Entity.
 */
@@ -39,6 +47,8 @@ class MotionAction extends MotionBase
     #target;      // Transform2D
     #startColor;  // Vector4
     #targetColor; // Vector4
+    #startTint;   // Vector4
+    #targetTint;  // Vector4
     #params;      // MotionParams
 
     // start and target: Transform2Ds (copied), or null for the identity. params: a MotionParams (shared) or a plain object.
@@ -50,6 +60,8 @@ class MotionAction extends MotionBase
         this.#target = new Transform2D();
         this.#startColor = new Vector4(1, 1, 1, 1);
         this.#targetColor = new Vector4(1, 1, 1, 1);
+        this.#startTint = new Vector4(1, 1, 1, 1);
+        this.#targetTint = new Vector4(1, 1, 1, 1);
         this.#params = new MotionParams();
 
         if (_start !== null || _target !== null)
@@ -87,6 +99,20 @@ class MotionAction extends MotionBase
             return true;
     }
 
+    // Copies the tint channel's start and target (Vector4s, (r, g, b, a) 0 - 1). Returns false (and changes nothing) if they aren't.
+    setTints(start, target)
+    {
+        if ((start instanceof Vector4) === false || (target instanceof Vector4) === false)
+        {
+            console.error("MotionAction.setTints() needs a start and target Vector4");
+                return false;
+        }
+
+        this.#startTint.set(start);
+        this.#targetTint.set(target);
+            return true;
+    }
+
     // A MotionParams (shared, not copied) or a plain object for a new one. Returns false (and changes nothing) if it isn't valid.
     setParams(params)
     {
@@ -109,6 +135,8 @@ class MotionAction extends MotionBase
     getTarget() { return this.#target; } // Read-only; change it with setTransforms()
     getStartColor() { return this.#startColor; }   // Read-only; change it with setColors()
     getTargetColor() { return this.#targetColor; } // Read-only; change it with setColors()
+    getStartTint() { return this.#startTint; }     // Read-only; change it with setTints()
+    getTargetTint() { return this.#targetTint; }   // Read-only; change it with setTints()
     getParams() { return this.#params; } // Shared; changes to it show in every action using it
     getDuration() { return this.#params.getDuration(); }
     getChannels() { return this.#params.getChannels(); }
@@ -147,14 +175,19 @@ class MotionAction extends MotionBase
         }
 
         if ((channels & MotionChannel.kColor) !== 0)
-        {
-            const e = d.getProgress(MotionChannel.kColor, seconds);
-            const a = this.#startColor;
-            const b = this.#targetColor;
+            MotionAction.#lerpColor(out.color, this.#startColor, this.#targetColor, d.getProgress(MotionChannel.kColor, seconds));
 
-            out.color.setRGBA(MathUtil.lerp(a.x, b.x, e), MathUtil.lerp(a.y, b.y, e), MathUtil.lerp(a.z, b.z, e), MathUtil.lerp(a.w, b.w, e));
-        }
+        if ((channels & MotionChannel.kTint) !== 0)
+            MotionAction.#lerpColor(out.tint, this.#startTint, this.#targetTint, d.getProgress(MotionChannel.kTint, seconds));
 
         return out;
+    }
+
+    // *** Internal Methods ***
+
+    // a to b by e, into out (all Vector4s)
+    static #lerpColor(out, a, b, e)
+    {
+        out.setRGBA(MathUtil.lerp(a.x, b.x, e), MathUtil.lerp(a.y, b.y, e), MathUtil.lerp(a.z, b.z, e), MathUtil.lerp(a.w, b.w, e));
     }
 }

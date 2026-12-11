@@ -96,9 +96,9 @@ const kFiles = [
     "js/motion/motion_controller.js",
 
     "js/physics/physics_defines.js",
+    "js/physics/physics_utils.js",
     "js/physics/physics_shapes.js",
     "js/physics/physics_collision.js",
-    "js/physics/physics_contact.js",
     "js/physics/physics_solver.js",
     "js/physics/physics_body.js",
     "js/physics/physics_batcher.js",

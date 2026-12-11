@@ -252,11 +252,12 @@ class PhysicsEntity extends Entity
         if (b === null)
             return super.containsPoint(point);
 
-        const dx = point.x - b.p.x;
-        const dy = point.y - b.p.y;
+        const xf = b.xf;
+        const dx = point.x - xf.p.x;
+        const dy = point.y - xf.p.y;
         const local = PhysicsEntity.#kLocal;
 
-        local.setXY((b.qc * dx) + (b.qs * dy), (-b.qs * dx) + (b.qc * dy));
+        local.setXY((xf.qc * dx) + (xf.qs * dy), (-xf.qs * dx) + (xf.qc * dy));
 
         for (const shape of b.shapes)
         {
@@ -313,7 +314,7 @@ class PhysicsEntity extends Entity
         if (this.#body === null)
             out.set(this.getWorldTransform().getPosition());
         else
-            out.set(this.#body.p);
+            out.set(this.#body.xf.p);
 
         return out;
     }
@@ -569,8 +570,8 @@ class PhysicsEntity extends Entity
         if (b === null || this.getParent() !== null)
             return; // A kinematic child is placed only by its parent and transform
 
-        const x = b.prevX + ((b.p.x - b.prevX) * alpha);
-        const y = b.prevY + ((b.p.y - b.prevY) * alpha);
+        const x = b.prevX + ((b.xf.p.x - b.prevX) * alpha);
+        const y = b.prevY + ((b.xf.p.y - b.prevY) * alpha);
         const a = b.prevA + ((b.a - b.prevA) * alpha);
         const t = this.getTransform();
 
@@ -636,7 +637,7 @@ class PhysicsEntity extends Entity
             return;
 
         this.#scratch.copy(this.getTransform());
-        this.#scratch.setPosition(b.p.x, b.p.y);
+        this.#scratch.setPosition(b.xf.p.x, b.xf.p.y);
         this.#scratch.setRotation(b.a);
         this.#scratch.setScale(b.builtScaleX, b.builtScaleY);
         this.#writing = true;

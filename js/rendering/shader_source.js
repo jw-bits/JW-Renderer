@@ -487,17 +487,17 @@ const SpriteShaderSource = {
     The mesh is a unit quad (0,0) - (1,1); its position is mapped into the
     instance's UV rect, so a quad can draw part of its texture (a Sprite's frame).
     Per instance (InstancedAttributes):
-        a_instRect     (x, y, width / 2, height / 2)  Like u_vec0; (x, y) is the bottom-left corner
-        a_instScaleRot (scaleX, scaleY, rotZ)         Like u_scale
-        a_instColor    (r, g, b, a)                   Like u_color
-        a_instVec0     (u, v, width, height)          The UV rect: like SpriteShaderSource's u_vec1, or Rect2D's u_uvOffset / u_uvTile; (0, 0, 1, 1) for the whole texture
+        a_instRect          (x, y, width / 2, height / 2)  Like u_vec0; (x, y) is the bottom-left corner
+        a_instScaleRotDepth (scaleX, scaleY, rotZ, depth)  Like u_scale; depth (-1 nearest to 1 farthest) only matters while RenderState's depth mode is on
+        a_instColor         (r, g, b, a)                   Like u_color
+        a_instVec0          (u, v, width, height)          The UV rect: like SpriteShaderSource's u_vec1, or Rect2D's u_uvOffset / u_uvTile; (0, 0, 1, 1) for the whole texture
 */
 const Rect2DInstancedShaderSource = {
     name: "Rect2DInstanced",
     VS: `#version 300 es
         layout(location = 0) in vec2 a_pos;
         layout(location = 8) in vec4 a_instRect;
-        layout(location = 9) in vec3 a_instScaleRot;
+        layout(location = 9) in vec4 a_instScaleRotDepth;
         layout(location = 10) in vec4 a_instColor;
         layout(location = 11) in vec4 a_instVec0; // UV rect
 
@@ -508,15 +508,16 @@ const Rect2DInstancedShaderSource = {
 
         void main() {
             vec2 halfSize = a_instRect.zw;
-            vec2 ssPos = ((a_pos * halfSize * 2.0) - halfSize) * a_instScaleRot.xy;
+            vec2 ssPos = ((a_pos * halfSize * 2.0) - halfSize) * a_instScaleRotDepth.xy;
 
-            float sa = sin(a_instScaleRot.z);
-            float ca = cos(a_instScaleRot.z);
+            float sa = sin(a_instScaleRotDepth.z);
+            float ca = cos(a_instScaleRotDepth.z);
 
             vec2 rPos = vec2(ssPos.x * ca - ssPos.y * sa,
                              ssPos.x * sa + ssPos.y * ca);
 
             gl_Position = worldToClip(rPos + halfSize + a_instRect.xy);
+            gl_Position.z = a_instScaleRotDepth.w;
 
             v_uv0 = a_instVec0.xy + (a_pos * a_instVec0.zw);
             v_color = a_instColor;
@@ -539,6 +540,32 @@ const Rect2DInstancedShaderSource = {
 };
 
 /*
+    Marks an instanced Rect2D's opaque pixels in the depth buffer, for
+    RenderBatcher's layers with setLayerAlphaDepth() on (drawn with
+    DepthMode.kMark, so no color is written). Only the texture's alpha counts,
+    not the color's, so a model still marks while it's faded.
+*/
+const MarkRect2DInstancedShaderSource = {
+    name: "MarkRect2DInstanced",
+    VS: Rect2DInstancedShaderSource.VS,
+    FS: `#version 300 es
+        precision highp float;
+
+        uniform sampler2D u_tex0;
+
+        in vec2 v_uv0;
+        out vec4 fragColor;
+
+        void main() {
+            if (texture(u_tex0, v_uv0).a < 0.99) // Slightly under 1, so filtering can't make an opaque pixel miss
+                discard;
+
+            fragColor = vec4(0.0);
+        }
+    `
+};
+
+/*
     Lit instanced Rect2D: Rect2DInstancedShaderSource lit like
     LitRect2DShaderSource, for RenderBatcher's lit layers. Same instance
     attributes and locations, so it draws with the same mesh. The lights come
@@ -550,7 +577,7 @@ const LitRect2DInstancedShaderSource = {
     VS: `#version 300 es
         layout(location = 0) in vec2 a_pos;
         layout(location = 8) in vec4 a_instRect;
-        layout(location = 9) in vec3 a_instScaleRot;
+        layout(location = 9) in vec4 a_instScaleRotDepth;
         layout(location = 10) in vec4 a_instColor;
         layout(location = 11) in vec4 a_instVec0; // UV rect
 
@@ -563,10 +590,10 @@ const LitRect2DInstancedShaderSource = {
 
         void main() {
             vec2 halfSize = a_instRect.zw;
-            vec2 ssPos = ((a_pos * halfSize * 2.0) - halfSize) * a_instScaleRot.xy;
+            vec2 ssPos = ((a_pos * halfSize * 2.0) - halfSize) * a_instScaleRotDepth.xy;
 
-            float sa = sin(a_instScaleRot.z);
-            float ca = cos(a_instScaleRot.z);
+            float sa = sin(a_instScaleRotDepth.z);
+            float ca = cos(a_instScaleRotDepth.z);
 
             vec2 rPos = vec2(ssPos.x * ca - ssPos.y * sa,
                              ssPos.x * sa + ssPos.y * ca);
@@ -574,10 +601,11 @@ const LitRect2DInstancedShaderSource = {
             v_pos = rPos + halfSize + a_instRect.xy;
 
             gl_Position = worldToClip(v_pos);
+            gl_Position.z = a_instScaleRotDepth.w;
 
             v_uv0 = a_instVec0.xy + (a_pos * a_instVec0.zw);
             v_color = a_instColor;
-            v_rotFlip = vec4(ca, sa, sign(a_instScaleRot.xy));
+            v_rotFlip = vec4(ca, sa, sign(a_instScaleRotDepth.xy));
         }
     `,
     FS: `#version 300 es

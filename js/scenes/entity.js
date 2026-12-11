@@ -19,6 +19,20 @@
     hides it. Motions can move it (MotionChannel.kColor). It's the entity's
     alone: children don't inherit it.
 
+    Tint: setTint() colors the entity and everything under it, without
+    changing their own colors: each model is drawn with its entity's color
+    times its tint times every parent's tint, so tints multiply on the way
+    down as scales do (the alpha too, which fades the whole tree). White, the
+    start, is no tint. Motions can move it (MotionChannel.kTint).
+
+        ship.setTint(new Vector4(1, 0.3, 0.3, 1)); // The ship and all its parts go red...
+        ship.setTint(Vector4.kWhite);              // ...and back to their own colors
+
+    Fading with a tint's alpha fades each model on its own, so where they
+    overlap, the ones behind show through. It hardly shows in a quick fade;
+    for a slow one, put the tree on a layer of its own with a PostChain
+    (RenderBatcher.setLayerPost()) and fade that (PostChain.setOpacity()).
+
         let piece = new Entity("piece");
         piece.setModel(pieceRect);            // A loaded Rect2D, centered
         piece.setPosition(400, 300);
@@ -26,6 +40,17 @@
         // Each frame
         root.update(dt);                      // Motion, the model (a Sprite's frames), then the children
         root.submit(batcher, layer);          // Or root.render(); the children too
+
+    Layer z: setLayerZ(z) places it within the layer it's submitted on: a whole
+    number, 0 to start with, higher in front (see RenderBatcher). A child's
+    is added to its parent's, so raising a ship raises its turret too, and a
+    child at -1 goes behind its parent. render() doesn't use it: that draws
+    right away, parents before children.
+
+        tree.setLayerZ(10);
+        hero.setLayerZ(5);                    // Behind the tree
+        ship.setLayerZ(20);
+        turret.setLayerZ(1);                  // Drawn at 21, as the ship's child
 
     Local and world: the transform (getTransform(), changed with
     setPosition(), setScale(), setRotation() or setTransform()) is relative to
@@ -84,6 +109,13 @@ class Entity
 {
     static #worldBuilds = 0;   // World transforms worked out so far (see getWorldBuildCount())
 
+    // While submit() goes through an entity's children: that entity, its world layer z and the tint it's drawn with (or null), so they don't work out their parents' again
+    static #submitParent = null;
+    static #submitLayerZ = 0;
+    static #submitTint = null;
+
+    static #kDrawColor = new Vector4(); // Scratch for #getDrawColor()
+
     // Scratch for keepWorld
     static #kWorld = new Transform2D();
     static #kInverse = new Transform2D();
@@ -102,6 +134,10 @@ class Entity
     #model;              // Model2D drawn at the world transform, or null
     #modelMaterial;      // Material to draw the model with, or null for its own
     #color;              // Vector4 the model is drawn with
+    #layerZ;             // Its own place within its layer (see getWorldLayerZ())
+    #hasTint;            // Has a tint other than white; only then is it looked at
+    #tint;               // Vector4, or null until one is set
+    #worldTint;          // Vector4: its tint times its parents', or null until both are needed
 
     constructor(_name = "")
     {
@@ -119,6 +155,10 @@ class Entity
         this.#model = null;
         this.#modelMaterial = null;
         this.#color = new Vector4(1, 1, 1, 1);
+        this.#layerZ = 0;
+        this.#hasTint = false;
+        this.#tint = null;
+        this.#worldTint = null;
     }
 
     // Returns false (keeping the old name) if name isn't a string
@@ -387,6 +427,56 @@ class Entity
     // Read-only; change it with setColor()
     getColor() { return this.#color; }
 
+    // Tints this entity and everything under it (see the top of this file): a Vector4 (copied), (r, g, b, a) 0 - 1; white for none. Returns false (and changes nothing) if it isn't one.
+    setTint(tint)
+    {
+        if ((tint instanceof Vector4) === false)
+        {
+            console.error("Entity.setTint() needs a Vector4");
+                return false;
+        }
+
+        this.#hasTint = (tint.x !== 1.0 || tint.y !== 1.0 || tint.z !== 1.0 || tint.w !== 1.0);
+
+        if (this.#hasTint === true)
+        {
+            this.#tint ??= new Vector4();
+            this.#tint.set(tint);
+        }
+
+        return true;
+    }
+
+    // Its own, without its parents'. Read-only; change it with setTint()
+    getTint() { return (this.#hasTint === true) ? this.#tint : Vector4.kWhite; }
+
+    // Its place within its layer, added to its parent's: a whole number, higher in front (see the top of this file). Returns false (and changes nothing) if it isn't one.
+    setLayerZ(z)
+    {
+        if (Number.isInteger(z) === false)
+        {
+            console.error("Entity.setLayerZ() needs a whole number");
+                return false;
+        }
+
+        this.#layerZ = z;
+            return true;
+    }
+
+    // Its own, without its parents'
+    getLayerZ() { return this.#layerZ; }
+
+    // The layer z submit() draws it at: its own plus every parent's
+    getWorldLayerZ()
+    {
+        let z = this.#layerZ;
+
+        for (let p = this.#parent; p !== null; p = p.#parent)
+            z += p.#layerZ;
+
+        return z;
+    }
+
     // False while its model isn't loaded (motion waits for it); true without a model
     isReady() { return (this.#model === null || this.#model.isLoaded() === true); }
 
@@ -457,20 +547,38 @@ class Entity
     render()
     {
         if (this.#model !== null && this.#model.isLoaded() === true)
-            this.#model.render(this.getWorldTransform(), this.#modelMaterial, this.#color);
+            this.#model.render(this.getWorldTransform(), this.#modelMaterial, this.#getDrawColor(this.#getTreeTint()));
 
         for (const child of this.#children)
             child.render();
     }
 
-    // Queues its model (if it has a loaded one) at its world transform on a RenderBatcher layer, then each child's submit()
+    // Queues its model (if it has a loaded one), tinted (setTint()), at its world transform and layer z (getWorldLayerZ()) on a RenderBatcher layer, then each child's submit()
     submit(batcher, layer = 0)
     {
+        // Its parent's are at hand if this is part of the parent's submit(); otherwise it was submitted on its own
+        const outerParent = Entity.#submitParent;
+        const outerZ = Entity.#submitLayerZ;
+        const outerTint = Entity.#submitTint;
+        const z = (this.#parent !== null && this.#parent === outerParent) ? (outerZ + this.#layerZ) : this.getWorldLayerZ();
+        const tint = this.#getTreeTint();
+
         if (this.#model !== null && this.#model.isLoaded() === true)
-            batcher.submit(this.#model, this.getWorldTransform(), layer, this.#modelMaterial, this.#color);
+            batcher.submit(this.#model, this.getWorldTransform(), layer, this.#modelMaterial, this.#getDrawColor(tint), z);
+
+        if (this.#children.length === 0)
+            return;
+
+        Entity.#submitParent = this;
+        Entity.#submitLayerZ = z;
+        Entity.#submitTint = tint;
 
         for (const child of this.#children)
             child.submit(batcher, layer);
+
+        Entity.#submitParent = outerParent;
+        Entity.#submitLayerZ = outerZ;
+        Entity.#submitTint = outerTint;
     }
 
     // *** Subclass Methods ***
@@ -484,6 +592,35 @@ class Entity
     {
         ++this.#localVersion;
         this._onTransformChanged();
+    }
+
+    // Its tint times every parent's (shared, read-only), or null if there are none
+    #getTreeTint()
+    {
+        const p = this.#parent;
+        let outer = null;
+
+        if (p !== null)
+            outer = (p === Entity.#submitParent) ? Entity.#submitTint : p.#getTreeTint();
+
+        if (this.#hasTint === false)
+            return outer;
+
+        if (outer === null)
+            return this.#tint;
+
+        this.#worldTint ??= new Vector4();
+        return Entity.#multiplyColors(this.#worldTint, outer, this.#tint);
+    }
+
+    // The color to draw its model with under tint (its #getTreeTint()); shared, so use it right away
+    #getDrawColor(tint) { return (tint === null) ? this.#color : Entity.#multiplyColors(Entity.#kDrawColor, this.#color, tint); }
+
+    // a times b, part by part, into out and returned
+    static #multiplyColors(out, a, b)
+    {
+        out.setRGBA(a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w);
+            return out;
     }
 
     // Works the world transform out again if this entity or a parent changed since it last was

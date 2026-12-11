@@ -1148,7 +1148,8 @@ class PhysicsProxy
     fattened by PhysicsTolerances.aabbExtension and stretched ahead by twice
     the last step's movement (as Box2D's dynamic tree fattens them), so most
     steps leave it as it was. updatePairs() finds the boxes that newly
-    overlap: a sort along x, then a sweep that checks y.
+    overlap: a sort along whichever axis the boxes' centers spread wider on
+    (x for a floor, y for a tower), then a sweep that checks the other.
 
     A pair is only reported when one of its boxes was fattened again (or is
     new) since the last updatePairs(), as Box2D only checks moved proxies;
@@ -1156,7 +1157,7 @@ class PhysicsProxy
 */
 class PhysicsBroadPhase
 {
-    #proxies;      // PhysicsProxys, sorted by minX at each updatePairs()
+    #proxies;      // PhysicsProxys, sorted along the sweep axis (minX or minY) at each updatePairs()
     #nextId;
     #dead;         // Destroyed proxies still in the list
     #anyMoved;     // A proxy was made or fattened again since the last updatePairs()
@@ -1277,15 +1278,17 @@ class PhysicsBroadPhase
             this.#dead = 0;
         }
 
-        // Insertion sort by minX: nearly sorted from the last call, so nearly linear
         const count = proxies.length;
+        const alongY = this.#sweepAlongY();
 
+        // Insertion sort along the sweep axis: nearly sorted from the last call, so nearly linear (unless the axis just changed)
         for (let i = 1; i < count; ++i)
         {
             const p = proxies[i];
+            const pMin = alongY ? p.minY : p.minX;
             let j = i - 1;
 
-            while (j >= 0 && proxies[j].minX > p.minX)
+            while (j >= 0 && (alongY ? proxies[j].minY : proxies[j].minX) > pMin)
             {
                 proxies[j + 1] = proxies[j];
                 --j;
@@ -1294,19 +1297,21 @@ class PhysicsBroadPhase
             proxies[j + 1] = p;
         }
 
-        // Sweep: each box against the ones starting before it ends
+        // Sweep: each box against the ones starting before it ends along the axis, then checked across it
         for (let i = 0; i < count; ++i)
         {
             const a = proxies[i];
+            const aMax = alongY ? a.maxY : a.maxX;
 
             for (let j = i + 1; j < count; ++j)
             {
                 const b = proxies[j];
 
-                if (b.minX > a.maxX)
+                if ((alongY ? b.minY : b.minX) > aMax)
                     break;
 
-                if ((a.moved === false && b.moved === false) || b.minY > a.maxY || a.minY > b.maxY)
+                if ((a.moved === false && b.moved === false) ||
+                    (alongY ? (b.minX > a.maxX || a.minX > b.maxX) : (b.minY > a.maxY || a.minY > b.maxY)))
                     continue;
 
                 if (a.id < b.id)
@@ -1351,6 +1356,27 @@ class PhysicsBroadPhase
         this.#dead = 0;
         this.#anyMoved = false;
     }
+
+    // *** Internal Methods ***
+
+    // Whether to sweep along y: the boxes' centers spread wider up and down than across (a tower), so x would check nearly every pair
+    #sweepAlongY()
+    {
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+
+        for (const p of this.#proxies)
+        {
+            const cx = p.minX + p.maxX;   // Twice the center: only the spreads are compared
+            const cy = p.minY + p.maxY;
+
+            minX = Math.min(minX, cx);
+            maxX = Math.max(maxX, cx);
+            minY = Math.min(minY, cy);
+            maxY = Math.max(maxY, cy);
+        }
+
+        return (maxY - minY > maxX - minX);
+    }
 }
 
 /*
@@ -1379,7 +1405,9 @@ class PhysicsContactPair
         this.friction = 0.0;        // Mixed from the shapes' (remix()); pre-solve can change it for the contact's life
         this.restitution = 0.0;
         this.oneWayPass = false;    // A one-way shape decided, when this pair began touching, to let the other through
+        this.sensor = false;        // Either shape is a sensor (isSensor()); kept by resetSensor()
         this.remix();
+        this.resetSensor();
     }
 
     // The shapes' friction and restitution mixed, as Box2D mixes them: sqrt(fA * fB), and the larger bounce
@@ -1397,8 +1425,10 @@ class PhysicsContactPair
         this.restitution = (ra > rb) ? ra : rb;
     }
 
-    // Either shape is a sensor
-    isSensor() { return (this.shapeA.isSensor() === true || this.shapeB.isSensor() === true); }
+    // Either shape is a sensor (cached: a shape's sensor change calls resetSensor() through PhysicsBatcher._onSensorChanged())
+    isSensor() { return this.sensor; }
+
+    resetSensor() { this.sensor = (this.shapeA.isSensor() === true || this.shapeB.isSensor() === true); }
 
     /*
         Whether they touch at the bodies' current poses (Box2D's Contact.update()):
@@ -1412,7 +1442,7 @@ class PhysicsContactPair
 
         if (this.isSensor() === true)
         {
-            this.isTouching = PhysicsDistance.testOverlap(this.shapeA, this.bodyA, this.shapeB, this.bodyB);
+            this.isTouching = PhysicsDistance.testOverlap(this.shapeA, this.bodyA.xf, this.shapeB, this.bodyB.xf);
             m.pointCount = 0;
                 return this.isTouching;
         }
@@ -1420,7 +1450,7 @@ class PhysicsContactPair
         const old = PhysicsContactPair.#kOld;
 
         old.set(m);
-        this.evaluate(m, this.bodyA, this.bodyB, tolerances);
+        this.evaluate(m, this.bodyA.xf, this.bodyB.xf, tolerances);
 
         for (let i = 0; i < m.pointCount; ++i)
         {

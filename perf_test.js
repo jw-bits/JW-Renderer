@@ -5,7 +5,7 @@
     NinePatch2D, Sprite, Text2D, and TextGlyphs2D through the text effects), a
     grid of rects showing each Alignment turning about its anchor, a Particles2D fed by
     a point, line, circle, ring and cone ParticleEmitter2D, every text
-    effect (Wave, Fade, Ease, Scroll), two lit Rect2Ds, two Toggles, two
+    effect (Wave, Fade, Ease, Scroll) in turn in one slot, two lit Rect2Ds, two Toggles, two
     CheckBoxes, three Buttons (tap them; see InputManager), a Camera2D
     view of a small world, and render targets: a minimap of that world, a
     CachedLayer, and bloom, blur and screen (CRT) effects each on their own
@@ -43,6 +43,16 @@
     and stood up again. The HUD's Physics and Step lines show the bodies, the
     awake ones, the contacts and the ms PhysicsBatcher.update() took; H shows
     and hides the debug lines there.
+
+    Alpha depth (page 3): two copies of a rod with capped ends and a sliding
+    bead, fading in and out by their rods' tint. The right one's layer has
+    RenderBatcher.setLayerAlphaDepth() on, so it fades as one; the left one's
+    pieces fade on their own and show through each other.
+
+    Layer z (page 2): Entities circling a
+    tree, each with its layer z from its height (Entity.setLayerZ()), so they
+    pass behind and in front of the tree, all on one layer. One carries a
+    Particles2D fountain, drawn at its layer z.
 
     Render targets (render_target.js, post_effects.js): pages change with a
     ScreenTransition (a wipe, circle, dissolve, fade or wipe up, in turn)
@@ -230,6 +240,26 @@ const HIERARCHY_ROCK = 0.2;               // The root turns this many radians ei
 const HIERARCHY_ROCK_TIME = 6.3;          // ...taking this many seconds each way
 const HIERARCHY_BREATHE = 0.84;           // The root's scale swings between this and 1...
 const HIERARCHY_BREATHE_TIME = 2.9;       // ...taking this many seconds each way
+// Layer z: squares circling a tree, all on one layer. Distances are from the slot's center.
+const LAYER_Z_WALKERS = 12;
+const LAYER_Z_WALKER_SIZE = 48;
+const LAYER_Z_ORBIT = new Vector2(210, 45); // Half the circle's width and height (flattened, as if seen from above)
+const LAYER_Z_ORBIT_Y = -60;                // Its middle
+const LAYER_Z_ORBIT_SPEED = 0.6;            // Radians per second
+const LAYER_Z_TRUNK = new Vector2(40, 110);
+const LAYER_Z_TRUNK_Y = -20;
+const LAYER_Z_CROWN_SIZE = 150;
+const LAYER_Z_CROWN_Y = 90;                 // From the trunk's middle
+const LAYER_Z_TREE = 0;                     // The layer z of each: the trunk (a square above the circle's middle is below 0, so behind it all)...
+const LAYER_Z_CROWN = 1;                    // ...and the crown (the trunk's child, so added to the trunk's)
+const LAYER_Z_FOUNTAIN_ANGLE = MathDefines.kPi / 6.0; // The particle fountain's spread (30 degrees), pointing straight up
+// Alpha depth: two rods, each capped at both ends with a bead sliding between, fading in and out
+const ROD_SPACING = 130;       // Each rod is this far left or right of the slot's center
+const ROD_SIZE = new Vector2(22, 210);
+const ROD_CAP_SIZE = 46;       // Each cap's width; the caps are centered on the rod's ends
+const ROD_BEAD_SIZE = 64;
+const ROD_BEAD_SPEED = 90;     // Design units per second
+const ROD_FADE_SECONDS = 4.0;  // All the way out and back in
 // Nested render targets: each level borrowed from RenderTargetPool, outer to inner. A pool target's design area is its
 // pixel size, so each level draws in its own 0 - width, 0 - height units.
 const NESTED_SIZES = [new Vector2(560, 250), new Vector2(360, 160), new Vector2(200, 90)];
@@ -319,6 +349,7 @@ const Layers = {
     kShapes: 1,    // Rect2D, RoundedRect2D, NinePatch2D, Sprite
     kText: 2,      // Text2D, TextGlyphs2D
     kEffects: 3,   // The text effects
+    kAlphaDepth: 3, // The right rod, which fades as one: the same layer, as they're on different pages
     kParticles: 4, // And the Spine skeletons (Skeleton2D) and their debug lines
     kPhysicsLines: 4, // The physics debug lines: the same layer, as they're on a page of their own
     kLabels: 5,    // The item labels and the metrics window, drawn after counting stops so they aren't measured
@@ -331,6 +362,9 @@ const Colors = {
     kBars: new Vector4(0.0, 0.0, 0.0, 1.0),
     kText: new Vector4(0.95, 0.95, 0.95, 1.0),
     kGold: new Vector4(1.0, 0.80, 0.30, 1.0),
+    kRodCap: new Vector4(0.35, 0.50, 1.0, 1.0),
+    kTrunk: new Vector4(0.45, 0.30, 0.18, 1.0),
+    kCrown: new Vector4(0.20, 0.50, 0.24, 1.0),
     kShadow: new Vector4(0.0, 0.0, 0.0, 0.6),
     kHudPanel: new Vector4(0.0, 0.0, 0.0, 0.75),
     kHudText: new Vector4(0.91, 0.91, 0.91, 1.0),
@@ -345,16 +379,23 @@ const Colors = {
     kRayHit: new Vector4(1.0, 0.30, 0.30, 1.0),
     kSweep: new Vector4(1.0, 0.80, 0.30, 0.22),
     kEmitterLine: new Vector4(1.0, 1.0, 1.0, 0.7), // The line emitter's line and its normal tick
+    kToggleOn: new Vector4(0.0, 0.84, 0.31, 1.0), // Toggle's default green
+    kToggleOff: new Vector4(0.45, 0.45, 0.45, 1.0),
+    kFountain: [new Vector4(1.0, 0.95, 0.45, 1.0), new Vector4(1.0, 0.85, 0.25, 1.0), new Vector4(1.0, 0.75, 0.20, 1.0)], // The layer z item's: yellows
     kParticles: [new Vector4(1.0, 0.55, 0.20, 1.0), new Vector4(1.0, 0.85, 0.35, 1.0),
                  new Vector4(0.45, 0.75, 1.0, 1.0), new Vector4(0.95, 0.40, 0.70, 1.0)]
 };
 
 // The test text: a little praise
 const TEXT_TEXT2D = "Brilliant!";
+const TEXT_COLOR_SECONDS = 2.0; // Between the Text2D's color changes: its text's, then its shadow's, and round again
 const TEXT_WAVE = "Splendid";
 const TEXT_FADE = "Dazzling";
 const TEXT_EASE = "Marvelous";
 const TEXT_SCROLL = "Stellar work, keep it up!";
+
+const TEXT_EFFECT_SECONDS = 2.0;       // Each text effect is shown this long, the scaling at both ends included...
+const TEXT_EFFECT_SCALE_SECONDS = 0.2; // ...which takes this long each way
 
 // *** Globals ***
 
@@ -365,7 +406,6 @@ let gScene = null;
 
 let gIsReady = false;
 let gFrameTS = 0.0;     // This frame's requestAnimationFrame() time in milliseconds (the last frame's until appMain() sets it)
-let gEaseHold = 0.0;    // Seconds the ease holds its end before playing again
 
 // Which page is shown; it changes every PAGE_SECONDS unless paused (P), or with the left and right arrows.
 // isTurning: change at the end of this frame, by turnStep pages (1 next, -1 previous).
@@ -448,8 +488,8 @@ window.onload = () => {
     if (checkPlatform() === false)
         return; // Too old a browser, or no WebGL2: the page says why
 
-    // A stencil buffer for counting overdraw; otherwise WGLV's defaults
-    const attributes = { antialias: true, depth: false, stencil: true, premultipliedAlpha: true, alpha: true };
+    // A stencil buffer for counting overdraw and a depth buffer for setLayerAlphaDepth(); otherwise WGLV's defaults
+    const attributes = { antialias: true, depth: true, stencil: true, premultipliedAlpha: true, alpha: true };
 
     if (WGLV.init("wglCanvas", attributes) === false)
     {
@@ -660,6 +700,7 @@ async function loadAssets()
     FontManager.setDefaultFamily("'Segoe UI', Arial, sans-serif");
     gBatcher = new RenderBatcher();
     gBatcher.setLayerLit(Layers.kLit, true);
+    gBatcher.setLayerAlphaDepth(Layers.kAlphaDepth, true);
 
     // Build every shader the test draws with now, so none compiles mid-frame (e.g. when page 2 first shows)
     ShaderManager.preload([Rect2DShaderSource, Rect2DInstancedShaderSource, SpriteShaderSource, TextGlyphs2DShaderSource,
@@ -911,62 +952,75 @@ function buildScene()
 
     // *** Text ***
 
+    // The text's colors and the shadow's, none in both, so the two never match
+    const textColors = [Colors.kText, Colors.kParticles[0], Colors.kParticles[1]];
+    const shadowColors = [Colors.kShadow, Colors.kParticles[2], Colors.kParticles[3]];
+    let textTimer = 0.0;
+    let textSteps = 0; // Color changes so far: odd ones the text's, even ones the shadow's
+
     let text = new Text2D(font, 64, "bold");
-    text.setRasterizedTextColor(Colors.kText);
-    text.setRasterizedShadowColor(Colors.kShadow);
+    text.setRasterizedTextColor(textColors[0]);
+    text.setRasterizedShadowColor(shadowColors[0]);
     text.setDropShadowOffset(3, -3);
     text.setDropShadowEnabled(true);
     text.setAlignment(Alignment.kMiddleCenter);
     text.setText(TEXT_TEXT2D);
     let textAt = new Transform2D();
 
-    items.push({ label: "Text2D - rasterized, drop shadow",
+    items.push({ label: "Text2D - rasterized, text and shadow colors in turn",
                  place: (x, y) => textAt.setPosition(x, y),
-                 update: () => { },
-                 submit: () => gBatcher.submit(text, textAt, Layers.kText) });
+                 update: (dt) => {
+                     textTimer += dt;
 
-    items.push(makeAlignmentItem());
+                     if (textTimer < TEXT_COLOR_SECONDS)
+                         return;
+
+                     textTimer -= TEXT_COLOR_SECONDS;
+                     ++textSteps;
+
+                     if (textSteps % 2 === 1)
+                         text.setRasterizedTextColor(textColors[((textSteps + 1) / 2) % textColors.length]);
+                     else
+                         text.setRasterizedShadowColor(shadowColors[(textSteps / 2) % shadowColors.length]);
+                 },
+                 submit: () => gBatcher.submit(text, textAt, Layers.kText) });
 
     // One atlas for every TextGlyphs2D (the text effects below)
     const atlas = new TextAtlas(font, TEXT_WAVE + TEXT_FADE + TEXT_EASE + TEXT_SCROLL, 72, "bold");
 
-    // *** Text effects, each on its own TextGlyphs2D ***
+    // *** Text effects, one at a time in one slot, each on its own TextGlyphs2D ***
 
     let wave = new WaveTextEffect(makeGlyphs(atlas, TEXT_WAVE));
     wave.set(18, 0.75, 0.7);
     wave.setDropShadow(4, -4, Colors.kShadow);
     wave.setDropShadowEnabled(true);
-    items.push(makeEffectItem("WaveTextEffect - wave with a shadow", wave));
 
     let fade = new FadeTextEffect(makeGlyphs(atlas, TEXT_FADE));
-    const fadeLoop = () => fade.fadeIn(1.0, () => fade.fadeOut(1.0, fadeLoop));
-    fadeLoop();
-    items.push(makeEffectItem("FadeTextEffect - fading in and out", fade));
 
     let ease = new EaseTextEffect(makeGlyphs(atlas, TEXT_EASE));
-    ease.setColor(Vector4.kWhite, Colors.kGold, Easing.kSineInOut, 0.3);
-    ease.setScale(0.0, 1.0, Easing.kBackOut, 0.3);
+    ease.setColor(Vector4.kWhite, Colors.kGold, Easing.kSineInOut, 0.15);
+    ease.setScale(0.0, 1.0, Easing.kBackOut, 0.15);
     ease.setMode(EaseTextEffect.kModeIteration, EaseTextEffect.kLeftToRight);
-    ease.play(() => { gEaseHold = 1.0; });
-
-    let easeItem = makeEffectItem("EaseTextEffect - color and scale, glyph by glyph", ease);
-    easeItem.update = (dt) => {
-        // It plays again after holding its end
-        if (gEaseHold > 0.0)
-        {
-            gEaseHold -= dt;
-
-            if (gEaseHold <= 0.0)
-                ease.play(() => { gEaseHold = 1.0; });
-        }
-
-        ease.update(dt);
-    };
-    items.push(easeItem);
 
     let scroll = new ScrollTextEffect(makeGlyphs(atlas, TEXT_SCROLL));
     scroll.set(ScrollTextEffect.kLeft, 160, 400, 110, 80);
-    items.push(makeEffectItem("ScrollTextEffect - scrolling, clipped", scroll));
+
+    // start(), if there is one, plays the effect from its beginning each time it's shown
+    items.push(makeTextEffectsItem([
+        { effect: wave },
+        { effect: fade, start: () => {
+            fade.setOpacity(1.0);
+            fade.fadeOut(TEXT_EFFECT_SECONDS / 2.0, () => fade.fadeIn(TEXT_EFFECT_SECONDS / 2.0));
+        } },
+        { effect: ease, start: () => ease.play() },
+        { effect: scroll }
+    ]));
+
+    items.push(makeAlignmentItem());
+
+    // *** Layer z ***
+
+    items.push(makeLayerZItem(t));
 
     // *** Lighting ***
 
@@ -996,6 +1050,7 @@ function buildScene()
 
     let filled = new Toggle();
     filled.load(TOGGLE_SIZE.x, TOGGLE_SIZE.y);
+    filled.setTrackColors(Colors.kToggleOn, Colors.kToggleOff); // The default off color is so light the white knob barely shows
 
     let outlined = new Toggle();
     outlined.load(TOGGLE_SIZE.x, TOGGLE_SIZE.y);
@@ -1242,6 +1297,7 @@ function buildScene()
 
     items.push(makeHierarchyItem(t.circle, t.rect));
     items.push(makeNestedTargetItem(t.rect));
+    items.push(makeAlphaDepthItem());
 
     // *** Spine: page 4 is theirs ***
 
@@ -1392,15 +1448,46 @@ function makeAlignmentItem()
              } };
 }
 
-// A text effect as a test item; the effect draws its TextGlyphs2D at its own position
-function makeEffectItem(label, effect)
+/*
+    The text effects as one test item, shown one at a time, TEXT_EFFECT_SECONDS each:
+    the one shown shrinks away at the end of its time and the next grows in, each
+    taking TEXT_EFFECT_SCALE_SECONDS. shows is [{ effect, start }], start (optional)
+    called as it comes in. Each effect draws its TextGlyphs2D at its own transform.
+*/
+function makeTextEffectsItem(shows)
 {
-    effect.setTextColor(Colors.kText);
+    let at = new Transform2D(); // The slot's center, scaled
+    let current = 0;
+    let timer = 0.0;            // Seconds the current one has been shown
 
-    return { label: label,
-             place: (x, y) => effect.setPosition(x, y),
-             update: (dt) => effect.update(dt),
-             submit: () => effect.submit(gBatcher, Layers.kEffects) };
+    for (const s of shows)
+        s.effect.setTextColor(Colors.kText);
+
+    const start = () => shows[current].start?.();
+    start();
+
+    return { label: "Text effects - wave, fade, ease and scroll in turn",
+             place: (x, y) => at.setPosition(x, y),
+             update: (dt) => {
+                 timer += dt;
+
+                 if (timer >= TEXT_EFFECT_SECONDS)
+                 {
+                     timer -= TEXT_EFFECT_SECONDS;
+                     current = (current + 1) % shows.length;
+                     start();
+                 }
+
+                 // 0 at each end of its time, 1 in between
+                 const edge = Math.min(timer, TEXT_EFFECT_SECONDS - timer);
+                 const scale = Easing.ease(Easing.kSineInOut, MathUtil.clamp01(edge / TEXT_EFFECT_SCALE_SECONDS));
+                 const effect = shows[current].effect;
+
+                 at.setScale(scale, scale);
+                 effect.setTransform(at);
+                 effect.update(dt); // Only the one shown moves
+             },
+             submit: () => shows[current].effect.submit(gBatcher, Layers.kEffects) };
 }
 
 /*
@@ -1718,6 +1805,142 @@ function makeHierarchyItem(circleTexture, arrowTexture)
                  system.update(dt); // Its rock and breathe, and through its children each moon's pulse
              },
              submit: () => system.submit(gBatcher, Layers.kShapes) };
+}
+
+// An Entity drawing a width x height rect of texture about its center, at (x, y) under parent (null for none)
+function makePart(name, texture, width, height, parent, x, y, color, layerZ)
+{
+    let rect = new Rect2D();
+    rect.load(texture, width, height);
+    rect.setAlignment(Alignment.kMiddleCenter);
+
+    let e = new Entity(name);
+    e.setModel(rect);
+    e.setPosition(x, y);
+    e.setColor(color);
+    e.setLayerZ(layerZ);
+
+    if (parent !== null)
+        parent.addChild(e);
+
+    return e;
+}
+
+/*
+    RenderBatcher.setLayerAlphaDepth() as a test item: two of the same thing, side
+    by side, moving and fading together. Each is a rod, the parent of a cap at each
+    end and a bead sliding between them, and only the rod's tint fades. The left one
+    is on an ordinary layer, so the rod shows through the rest; the right one's layer
+    has alpha depth on, so it fades as one.
+*/
+function makeAlphaDepthItem()
+{
+    const white = TextureManager.getWhiteTexture();
+    const disc = makeDisc();
+    const reach = (ROD_SIZE.y - ROD_CAP_SIZE - ROD_BEAD_SIZE) / 2.0; // The bead's farthest from the rod's middle: touching a cap
+    let tint = new Vector4(1, 1, 1, 1);
+
+    const makeRod = (name) => {
+        const rod = makePart(name, white, ROD_SIZE.x, ROD_SIZE.y, null, 0, 0, Colors.kText, 0);
+        makePart("top cap", disc, ROD_CAP_SIZE, ROD_CAP_SIZE, rod, 0, ROD_SIZE.y / 2.0, Colors.kRodCap, 1);
+        makePart("bottom cap", disc, ROD_CAP_SIZE, ROD_CAP_SIZE, rod, 0, -ROD_SIZE.y / 2.0, Colors.kRodCap, 1);
+        const bead = makePart("bead", disc, ROD_BEAD_SIZE, ROD_BEAD_SIZE, rod, 0, 0, Colors.kGold, 2);
+            return { rod, bead };
+    };
+
+    const left = makeRod("rod, off");
+    const right = makeRod("rod, on");
+
+    return { label: "RenderBatcher.setLayerAlphaDepth() - off, on",
+             place: (x, y) => {
+                 left.rod.setPosition(x - ROD_SPACING, y);
+                 right.rod.setPosition(x + ROD_SPACING, y);
+             },
+             update: (dt, time) => {
+                 const trip = (time * ROD_BEAD_SPEED) % (reach * 4.0); // Distance along one round trip, from the bottom
+                 const beadY = (trip < reach * 2.0) ? (trip - reach) : ((reach * 3.0) - trip);
+
+                 tint.w = 0.5 + (0.5 * Math.cos((time * MathDefines.kTwoPi) / ROD_FADE_SECONDS));
+
+                 for (const r of [left, right])
+                 {
+                     r.bead.setPosition(0, beadY);
+                     r.rod.setTint(tint);
+                 }
+             },
+             submit: () => {
+                 left.rod.submit(gBatcher, Layers.kShapes);
+                 right.rod.submit(gBatcher, Layers.kAlphaDepth);
+             } };
+}
+
+/*
+    Entity.setLayerZ() as a test item: squares circling a tree, all on one layer.
+    Each square's layer z is how far it is below the circle's middle, so the
+    nearer (lower) ones cover the farther ones, and each passes behind the tree
+    on the far side and in front of it on the near side. The first carries a
+    fountain of particles, drawn at its layer z, so they go behind and in front
+    along with it.
+
+    The squares share a texture, so those next to each other in layer z draw in
+    one call, so there are only a few draw calls, whatever LAYER_Z_WALKERS is.
+*/
+function makeLayerZItem(textures)
+{
+    const white = TextureManager.getWhiteTexture();
+    const disc = makeDisc();
+    let grove = new Entity("grove"); // The root, at the slot's center; everything's under it
+    let walkers = [];
+    let time = 0.0;
+
+    const trunk = makePart("trunk", white, LAYER_Z_TRUNK.x, LAYER_Z_TRUNK.y, grove, 0, LAYER_Z_TRUNK_Y, Colors.kTrunk, LAYER_Z_TREE);
+    makePart("crown", disc, LAYER_Z_CROWN_SIZE, LAYER_Z_CROWN_SIZE, trunk, 0, LAYER_Z_CROWN_Y, Colors.kCrown, LAYER_Z_CROWN);
+
+    for (let i = 0; i < LAYER_Z_WALKERS; ++i)
+        walkers.push(makePart(`walker ${i}`, textures.rect, LAYER_Z_WALKER_SIZE, LAYER_Z_WALKER_SIZE, grove, 0, 0, Colors.kParticles[i % Colors.kParticles.length], 0));
+
+    // The fountain comes out of the middle of the first square's top edge
+    let nozzle = new Entity("nozzle");
+    nozzle.setPosition(0, LAYER_Z_WALKER_SIZE / 2.0);
+    walkers[0].addChild(nozzle);
+
+    let sparks = new Particles2D();
+
+    if (sparks.load(PARTICLE_CAPACITY, textures.particle) === false)
+        console.error("Couldn't load the layer z item's particles");
+
+    sparks.setEndScale(0.3);
+    sparks.setFrames(PARTICLE_FRAME_ROWS, PARTICLE_FRAME_COLS, PARTICLE_FIRST_FRAME, PARTICLE_LAST_FRAME);
+
+    let emitter = new ParticleEmitter2D(sparks);
+    emitter.setCone(MathDefines.kHalfPi, LAYER_Z_FOUNTAIN_ANGLE); // Up
+    emitter.setRate(PARTICLE_RATE);
+    emitter.setSpeed(40, 90);
+    emitter.setLife(0.8, 1.4);
+    emitter.setSize(PARTICLE_SIZE.getMin(), PARTICLE_SIZE.getMax());
+    emitter.setColors(Colors.kFountain);
+
+    return { label: "Entity.setLayerZ() - round a tree, all on one layer",
+             place: (x, y) => grove.setPosition(x, y),
+             update: (dt) => {
+                 time += dt;
+
+                 for (let i = 0; i < walkers.length; ++i)
+                 {
+                     const a = (time * LAYER_Z_ORBIT_SPEED) + ((i * MathDefines.kTwoPi) / walkers.length);
+                     const up = LAYER_Z_ORBIT.y * Math.sin(a);
+
+                     walkers[i].setPosition(LAYER_Z_ORBIT.x * Math.cos(a), LAYER_Z_ORBIT_Y + up);
+                     walkers[i].setLayerZ(Math.round(-up)); // Lower is nearer
+                 }
+
+                 emitter.update(dt, nozzle.getWorldTransform());
+                 sparks.update(dt);
+             },
+             submit: () => {
+                 grove.submit(gBatcher, Layers.kShapes);
+                 gBatcher.submitDrawable(sparks, Layers.kShapes, nozzle.getWorldLayerZ()); // The square's, through its parents
+             } };
 }
 
 /*
@@ -2830,6 +3053,32 @@ function turnPage()
     WGLV.setClearColor(PAGE_BACKGROUNDS[gPages.current % PAGE_BACKGROUNDS.length]);
 }
 
+// A solid white disc, for colors to tint (circle.png is only a ring)
+function makeDisc()
+{
+    const size = 128;
+
+    let c = document.createElement("canvas");
+    c.width = size;
+    c.height = size;
+
+    let ctx = c.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(size / 2, size / 2, (size / 2) - 1, 0, MathDefines.kTwoPi);
+    ctx.fill();
+
+    let texture = new Texture();
+
+    if (texture.loadCanvas(c) === false)
+    {
+        console.error("Couldn't build the disc; using the white texture");
+            return TextureManager.getWhiteTexture();
+    }
+
+    return texture;
+}
+
 // A 1 x 4 strip of numbered discs for the Sprite to count through
 function makeSpriteStrip()
 {
@@ -3446,7 +3695,7 @@ function measureOverdraw()
     gl.clear(gl.STENCIL_BUFFER_BIT);
     gl.enable(gl.STENCIL_TEST);
     gl.stencilFunc(gl.ALWAYS, 0, 0xFF);
-    gl.stencilOp(gl.KEEP, gl.KEEP, gl.INCR); // No depth test, so every fragment that's drawn passes
+    gl.stencilOp(gl.KEEP, gl.KEEP, gl.INCR); // Every fragment that's drawn adds 1 (one the depth test skips isn't drawn)
 
     submitScene();
     gBatcher.render();

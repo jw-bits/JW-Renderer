@@ -175,7 +175,10 @@ class PhysicsShape
             this.body.resetMassData();
 
         if (sensorChanged === true)
+        {
             this.body.setAwake(true); // As Box2D's setSensor()
+            this.body.batcher?._onSensorChanged(this);
+        }
 
         if (filterChanged === true)
             this.body.batcher?._refilter(this);
@@ -215,8 +218,8 @@ class PhysicsShape
 
         x /= length;
         y /= length;
-        out.x = (b.qc * x) - (b.qs * y);
-        out.y = (b.qs * x) + (b.qc * y);
+        out.x = (b.xf.qc * x) - (b.xf.qs * y);
+        out.y = (b.xf.qs * x) + (b.xf.qc * y);
             return out;
     }
     getCategory() { return this.#category; }
@@ -234,7 +237,7 @@ class PhysicsShape
     // The box around it in the body's space, written into out (a Bounds2D) and returned
     getLocalBounds(out = new Bounds2D()) { return out; }
 
-    // The box around it (skin included) with its body at pose xf ({ p, qs, qc }), into out { minX, minY, maxX, maxY } (Box2D's computeAABB)
+    // The box around it (skin included) with its body at pose xf (a PhysicsPose, e.g. body.xf), into out { minX, minY, maxX, maxY } (Box2D's computeAABB)
     computeAABB(out, xf) { }
 
     // True if point (body space) is inside it
@@ -242,7 +245,7 @@ class PhysicsShape
 
     /*
         The ray from p1 to p2 ({ x, y }, world) against it with its body at pose xf
-        ({ p, qs, qc }), as far as maxFraction of the way (Box2D's rayCast()). On a hit
+        (a PhysicsPose, e.g. body.xf), as far as maxFraction of the way (Box2D's rayCast()). On a hit
         from outside, writes out.fraction (0 - maxFraction) and out.normal (a Vector2,
         world, unit length) and returns true; a ray starting inside misses. Polygons'
         skins aren't counted, as in Box2D.

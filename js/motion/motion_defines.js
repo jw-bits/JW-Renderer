@@ -1,12 +1,12 @@
 "use strict";
 
 /*
-    Motion types: moving an Entity's local position, scale, rotation, shear
-    and color over time. Sprite frame animation (UVs) belongs to rendering; its
+    Motion types: moving an Entity's local position, scale, rotation, shear,
+    color and tint over time. Sprite frame animation (UVs) belongs to rendering; its
     types are in render_defines.js.
 
         MotionParams      Per channel: duration and easing. Any number of MotionActions can share one. (Below.)
-        MotionState       A transform and a color: what a motion works out at a moment. (Below.)
+        MotionState       A transform, a color and a tint: what a motion works out at a moment. (Below.)
         MotionBase        What MotionAction and MotionChain share: play time, direction and update(dt)
         MotionAction      From a start Transform2D to a target one, timed by a MotionParams
         MotionChain       MotionActions, one after another
@@ -24,7 +24,7 @@
         piece.update(dt);
 */
 
-// The parts of an Entity a motion can move, as bit flags (combine with |): its local transform, and its color (Entity.setColor())
+// The parts of an Entity a motion can move, as bit flags (combine with |): its local transform, its color (Entity.setColor()) and its tint (Entity.setTint(), its children's too)
 class MotionChannel
 {
     static kNone = 0;
@@ -33,12 +33,13 @@ class MotionChannel
     static kRotation = 4;
     static kColor = 8;
     static kShear = 16;
-    static kAll = 31;
+    static kTint = 32;
+    static kAll = 63;
 }
 
 /*
     MotionState - What a motion works out at a moment, before it's written
-    to an Entity: a transform and a color. Only the channels the motion moves
+    to an Entity: a transform, a color and a tint. Only the channels the motion moves
     are written into it (see MotionBase.evaluateAt()).
 */
 class MotionState
@@ -47,6 +48,7 @@ class MotionState
     {
         this.transform = new Transform2D();
         this.color = new Vector4(1, 1, 1, 1); // The model's draw color (see Entity.setColor())
+        this.tint = new Vector4(1, 1, 1, 1);  // Its and its children's tint (see Entity.setTint())
     }
 }
 
@@ -81,7 +83,8 @@ class MotionEvent
             scale:       { duration: 0.35, easing: Easing.kBackOut },
             rotation:    { duration: 0.2 },
             shear:       { duration: 0.2 },
-            color:       { duration: 0.5 }  // See MotionAction.setColors()
+            color:       { duration: 0.5 }, // See MotionAction.setColors()
+            tint:        { duration: 0.5 }  // See MotionAction.setTints()
         });
 
         timing.setChannel(MotionChannel.kRotation, 0.5, Easing.kSineOut); // Or one channel at a time
@@ -91,8 +94,8 @@ class MotionEvent
 */
 class MotionParams
 {
-    static #kKeys = ["translation", "scale", "rotation", "color", "shear"]; // In #channelIndex() order
-    static #kChannels = [MotionChannel.kTranslation, MotionChannel.kScale, MotionChannel.kRotation, MotionChannel.kColor, MotionChannel.kShear];
+    static #kKeys = ["translation", "scale", "rotation", "color", "shear", "tint"]; // In #channelIndex() order
+    static #kChannels = [MotionChannel.kTranslation, MotionChannel.kScale, MotionChannel.kRotation, MotionChannel.kColor, MotionChannel.kShear, MotionChannel.kTint];
 
     #channels; // MotionChannel flags moved
     #timings;  // Per channel, in #kKeys order: { duration (seconds), easing (Easing type) }
@@ -212,7 +215,7 @@ class MotionParams
         return (i >= 0 && (this.#channels & channel) !== 0) ? this.#timings[i] : null;
     }
 
-    // 0 - 4 for kTranslation, kScale, kRotation, kColor or kShear; -1 for anything else
+    // 0 - 5 for kTranslation, kScale, kRotation, kColor, kShear or kTint; -1 for anything else
     static #channelIndex(channel) { return MotionParams.#kChannels.indexOf(channel); }
 
     static #isValid(duration, easing, methodName)

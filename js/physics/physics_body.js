@@ -9,9 +9,10 @@
     Ported from Planck.js 1.5.1 (MIT, Copyright (c) Erin Catto, Ali Shakiba),
     itself a port of Box2D: Body's mass and Sweep.
 
-    Pose: (p, a) is the body's origin (its Entity's position) and angle. The
-    simulation moves its center of mass c, which is p plus localCenter turned
-    by a; synchronizeTransform() works p out from c and a again. c0 / a0 are
+    Pose: xf (a PhysicsPose) holds the body's origin xf.p (its Entity's
+    position) and the sine and cosine of its angle a. The simulation moves its
+    center of mass c, which is xf.p plus localCenter turned by a;
+    synchronizeTransform() works xf out from c and a again. c0 / a0 are
     where the last step started, and prevX / prevY / prevA the pose before the
     last step, which the batcher blends from (see PhysicsBatcher).
 */
@@ -34,9 +35,7 @@ class PhysicsBody
         this.localCenter = new Vector2();
 
         // Pose and motion
-        this.p = new Vector2(x, y);    // Origin
-        this.qs = 0.0;                 // sin(a), cos(a)
-        this.qc = 1.0;
+        this.xf = new PhysicsPose();   // The origin and sin(a), cos(a) (Box2D's m_xf); passed wherever a pose is read
         this.c = new Vector2();        // Center of mass
         this.a = 0.0;
         this.c0 = new Vector2();
@@ -89,15 +88,13 @@ class PhysicsBody
     // Puts the origin at (x, y) and the angle at angle, as Box2D's setTransform() does (the angle comes back in -PI - PI), with no blend from where it was
     setPose(x, y, angle)
     {
-        this.qs = Math.sin(angle);
-        this.qc = Math.cos(angle);
-        this.p.setXY(x, y);
+        const xf = this.xf.set(x, y, angle);
 
         // Sweep.setTransform(): the center through the transform, the angle from its sine and cosine
         const lc = this.localCenter;
-        this.c.setXY((this.qc * lc.x) - (this.qs * lc.y) + x, (this.qs * lc.x) + (this.qc * lc.y) + y);
+        this.c.setXY((xf.qc * lc.x) - (xf.qs * lc.y) + x, (xf.qs * lc.x) + (xf.qc * lc.y) + y);
         this.c0.set(this.c);
-        this.a = Math.atan2(this.qs, this.qc);
+        this.a = Math.atan2(xf.qs, xf.qc);
         this.a0 = this.a;
 
         this.prevX = x;
@@ -107,15 +104,7 @@ class PhysicsBody
     }
 
     // The origin from the center of mass and angle (Sweep.getTransform() at the step's end)
-    synchronizeTransform()
-    {
-        this.qs = Math.sin(this.a);
-        this.qc = Math.cos(this.a);
-
-        const lc = this.localCenter;
-        this.p.setXY(this.c.x - ((this.qc * lc.x) - (this.qs * lc.y)),
-                     this.c.y - ((this.qs * lc.x) + (this.qc * lc.y)));
-    }
+    synchronizeTransform() { this.xf.setFromCenter(this.c, this.a, this.localCenter); }
 
     // Box2D's: wakes it, or puts it to sleep (stopping it and dropping its forces); either starts its still time again
     setAwake(awake)
@@ -148,8 +137,8 @@ class PhysicsBody
 
         if (this.type !== PhysicsBodyType.kDynamic)
         {
-            this.c0.set(this.p);
-            this.c.set(this.p);
+            this.c0.set(this.xf.p);
+            this.c.set(this.xf.p);
             this.a0 = this.a;
                 return;
         }
@@ -199,8 +188,9 @@ class PhysicsBody
         const oldX = this.c.x;
         const oldY = this.c.y;
 
+        const xf = this.xf;
         this.localCenter.setXY(lcx, lcy);
-        this.c.setXY((this.qc * lcx) - (this.qs * lcy) + this.p.x, (this.qs * lcx) + (this.qc * lcy) + this.p.y);
+        this.c.setXY((xf.qc * lcx) - (xf.qs * lcy) + xf.p.x, (xf.qs * lcx) + (xf.qc * lcy) + xf.p.y);
         this.c0.set(this.c);
 
         const shiftX = this.c.x - oldX;

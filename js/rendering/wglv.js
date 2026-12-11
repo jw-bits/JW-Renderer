@@ -18,7 +18,7 @@
     The space left over (left/right or top/bottom) is filled with the bar color.
 
     Usage:
-        WGLV.init("wglCanvas");
+        WGLV.init("wglCanvas"); // Or init("wglCanvas", { depth: true }), for RenderBatcher.setLayerAlphaDepth()
         WGLV.setDesignResolution(width, height); // Optional; WGLV has a built-in default
         WGLV.setBarColor(new Vector4(0, 0, 0, 1)); // Optional; black is the default
         WGLV.setClearColor(new Vector4(0.1, 0.1, 0.1, 1));
@@ -125,6 +125,9 @@ class WGLV
 
     // True between the context being lost and given back; nothing drawn meanwhile shows
     static isContextLost() { return WGLV.#isContextLost; }
+
+    // True if the canvas has a depth buffer (init()'s depth attribute)
+    static hasDepth() { return (WGLV.context?.getContextAttributes()?.depth === true); }
 
     /*
         Registers a listeners object (see the top of this file): one or more of
@@ -235,7 +238,7 @@ class WGLV
             return;
 
         const gl = WGLV.context;
-        const bits = gl.COLOR_BUFFER_BIT; // No depth buffer: 2D draws in layer order
+        const bits = gl.COLOR_BUFFER_BIT; // Not depth: 2D draws in layer order, and RenderBatcher clears it for the layers that use it
 
         WGLV.restoreView();
 

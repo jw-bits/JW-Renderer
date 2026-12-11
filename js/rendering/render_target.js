@@ -41,8 +41,8 @@
     to memory, so draw everything for one target together instead of going
     back and forth. Clearing on push() (the default) saves reading the old
     contents back in; pass null only when the old contents must stay.
-    Multisampled and stencil buffers are discarded once resolved, so they're
-    never written out.
+    Multisampled, stencil and depth buffers are discarded once resolved, so
+    they're never written out.
 
     Lost context: targets make their GL objects again when the context comes
     back (onContextRestored, see WGLV.addListeners()); their contents are
@@ -67,6 +67,8 @@
                   e.g. 4, capped at what the GPU supports for the format (see getSamples()).
                   Resolved into the texture by RenderTargetStack.pop().
         stencil   true for a stencil buffer (cleared on push()).
+        depth     true for a depth buffer (cleared on push()), for RenderBatcher.setLayerAlphaDepth().
+                  It's the same buffer as the stencil's, so having both costs no more.
 
     The target is drawn into through RenderTargetStack.push() / pop(), and drawn
     from through getTexture().
@@ -95,8 +97,9 @@ class RenderTarget
     #actualFormat; // Got
     #samples;      // Asked for
     #actualSamples;
-    #hasStencil;
-    #designRect;   // Vector4 (x, y, width, height) in design units, or null for the default
+    #hasStencil;   // Asked for
+    #hasDepth;     // Asked for
+    #designRect;  // Vector4 (x, y, width, height) in design units, or null for the default
     #version;      // Goes up each time the GL objects are (re)made: the contents are lost then
     #bytesUsed;
 
@@ -104,7 +107,7 @@ class RenderTarget
     #fbo;          // Draws into the texture (and is what a multisampled one resolves to)
     #msaaFbo;      // Multisampled: drawn into, then resolved into #fbo; null without samples
     #colorRb;      // Multisampled color renderbuffer
-    #stencilRb;    // Stencil (with depth, the format every GPU has) renderbuffer, or null
+    #stencilRb;    // Stencil and depth (together, the format every GPU has) renderbuffer, or null
 
     constructor()
     {
@@ -117,6 +120,7 @@ class RenderTarget
         this.#samples = 0;
         this.#actualSamples = 0;
         this.#hasStencil = false;
+        this.#hasDepth = false;
         this.#designRect = null;
         this.#version = 0;
         this.#bytesUsed = 0;
@@ -234,6 +238,7 @@ class RenderTarget
     getFormat() { return this.#actualFormat; } // What it got, which may be kRGBA8 when kRGBA16F was asked for
     getSamples() { return this.#actualSamples; }
     hasStencil() { return this.#hasStencil; }
+    hasDepth() { return this.#hasDepth; }
     isLoaded() { return (this.#fbo !== null); }
 
     // Goes up each time the target's GL objects are made, i.e. its contents were lost (a resize, a lost context)
@@ -256,13 +261,13 @@ class RenderTarget
 
     /*
         For RenderTargetStack.pop(): resolves multisampling into the texture, and tells the
-        GPU the multisampled and stencil buffers can be thrown away rather than saved.
+        GPU the multisampled, stencil and depth buffers can be thrown away rather than saved.
         Leaves the read and draw framebuffers changed; the caller binds what's next.
     */
     resolve()
     {
         const gl = WGLV.context;
-        const stencil = (this.#hasStencil === true) ? [gl.DEPTH_STENCIL_ATTACHMENT] : [];
+        const stencil = (this.#stencilRb !== null) ? [gl.DEPTH_STENCIL_ATTACHMENT] : []; // Depth too: it's one buffer
 
         if (this.#msaaFbo !== null)
         {
@@ -380,6 +385,7 @@ class RenderTarget
         this.#format = format;
         this.#samples = samples;
         this.#hasStencil = (options?.stencil === true);
+        this.#hasDepth = (options?.depth === true);
 
         if (this.#allocate(width, height) === false)
             return false;
@@ -444,7 +450,7 @@ class RenderTarget
         }
 
         // On whichever framebuffer is drawn into (bound now)
-        if (this.#hasStencil === true)
+        if (this.#hasStencil === true || this.#hasDepth === true)
         {
             this.#stencilRb = gl.createRenderbuffer();
             gl.bindRenderbuffer(gl.RENDERBUFFER, this.#stencilRb);
@@ -633,6 +639,9 @@ class RenderTargetStack
                 bits |= gl.STENCIL_BUFFER_BIT;
             }
 
+            if (target.hasDepth() === true)
+                bits |= gl.DEPTH_BUFFER_BIT; // To 1 (the farthest), GL's default
+
             RenderState.setScissor(null); // All of it; resetState() below sets it for the target
             gl.clearColor(clearColor.x, clearColor.y, clearColor.z, clearColor.w);
             gl.clear(bits);
@@ -663,7 +672,14 @@ class RenderTargetStack
             return (top !== null) ? top.target : null;
     }
 
-    static getDepth() { return RenderTargetStack.#stack.getDepth(); }
+    static getDepth() { return RenderTargetStack.#stack.getDepth(); } // How many are pushed
+
+    // True if what's being drawn into (the top target, or the canvas) has a depth buffer
+    static hasDepthBuffer()
+    {
+        const target = RenderTargetStack.getCurrent();
+            return (target !== null) ? target.hasDepth() : WGLV.hasDepth();
+    }
 
     // Binds the current surface again (the top target, or the canvas's view), e.g. after GL calls that changed it
     static bindCurrent()

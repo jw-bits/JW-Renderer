@@ -832,6 +832,7 @@ class ScreenEffect extends PostEffect
         format    RenderTarget.kRGBA8 (default) or kRGBA16F (HDR: bright colors over 1 for bloom;
                   RGBA8 if the device can't)
         samples   Multisampling for the scene, so edges stay smooth like the canvas's (0 by default)
+        depth     true for a depth buffer, if a layer drawn into it uses RenderBatcher.setLayerAlphaDepth()
         rect      { x, y, width, height } in design units: work on just that rect of the screen
                   (as setRect()), so the target is made at its size from the start; without it,
                   the whole view
@@ -848,7 +849,7 @@ class PostChain
 {
     #target;
     #effects;
-    #options;   // { scale, format, samples }
+    #options;   // { scale, format, samples, depth }
     #rect;      // Vector4 in design units, or null for the whole view
     #opacity;   // Vector4 (a, a, a, a): premultiplied
     #clearColor; // Vector4 begin() clears to by default
@@ -860,7 +861,7 @@ class PostChain
     {
         this.#target = new RenderTarget();
         this.#effects = [];
-        this.#options = { scale: 1.0, format: RenderTarget.kRGBA8, samples: 0 };
+        this.#options = { scale: 1.0, format: RenderTarget.kRGBA8, samples: 0, depth: false };
         this.#rect = null;
         this.#opacity = new Vector4(1, 1, 1, 1);
         this.#clearColor = new Vector4(0, 0, 0, 0);
@@ -886,7 +887,7 @@ class PostChain
                 return false;
         }
 
-        this.#options = { scale: scale, format: options?.format ?? RenderTarget.kRGBA8, samples: options?.samples ?? 0 };
+        this.#options = { scale: scale, format: options?.format ?? RenderTarget.kRGBA8, samples: options?.samples ?? 0, depth: (options?.depth === true) };
 
         const r = options?.rect ?? null;
 
@@ -1063,7 +1064,7 @@ class PostChain
                 return true; // It follows the view itself
 
             t.unload();
-            return t.loadView(o.scale, { format: o.format, samples: o.samples });
+            return t.loadView(o.scale, { format: o.format, samples: o.samples, depth: o.depth });
         }
 
         // The rect's size at the view's scale (and the chain's)
@@ -1075,7 +1076,7 @@ class PostChain
         {
             t.unload();
 
-            if (t.loadFixed(w, h, { format: o.format, samples: o.samples }) === false)
+            if (t.loadFixed(w, h, { format: o.format, samples: o.samples, depth: o.depth }) === false)
                 return false;
         }
         else if (t.resize(w, h) === false)

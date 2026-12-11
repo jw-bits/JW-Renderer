@@ -87,16 +87,14 @@ class RenderAttributes
 */
 class InstancedAttributes
 {
-    // 3-component
-    static kScaleRot = "a_instScaleRot"; // (scaleX, scaleY, rotation around Z as radians)
-
     // 4-component
-    static kRect = "a_instRect";         // (x, y, width / 2, height / 2); (x, y) is the bottom-left corner
-    static kColor = "a_instColor";       // (R, G, B, A) as floats
-    static kVector0 = "a_instVec0";      // (X, Y, Z, W) as floats
-    static kVector1 = "a_instVec1";      // (X, Y, Z, W) as floats
-    static kVector2 = "a_instVec2";      // (X, Y, Z, W) as floats
-    static kVector3 = "a_instVec3";      // (X, Y, Z, W) as floats
+    static kRect = "a_instRect";                   // (x, y, width / 2, height / 2); (x, y) is the bottom-left corner
+    static kScaleRotDepth = "a_instScaleRotDepth"; // (scaleX, scaleY, rotation around Z as radians, depth: -1 nearest to 1 farthest)
+    static kColor = "a_instColor";                 // (R, G, B, A) as floats
+    static kVector0 = "a_instVec0";                // (X, Y, Z, W) as floats
+    static kVector1 = "a_instVec1";                // (X, Y, Z, W) as floats
+    static kVector2 = "a_instVec2";                // (X, Y, Z, W) as floats
+    static kVector3 = "a_instVec3";                // (X, Y, Z, W) as floats
 
     static allAttribs = new Map(); // Name -> { count, location }; locations must match the shaders' layout(location = N)
 
@@ -117,13 +115,13 @@ class InstancedAttributes
     static {
         const all = InstancedAttributes.allAttribs;
 
-        all.set(InstancedAttributes.kRect,     { count: 4, location: 8 });
-        all.set(InstancedAttributes.kScaleRot, { count: 3, location: 9 });
-        all.set(InstancedAttributes.kColor,    { count: 4, location: 10 });
-        all.set(InstancedAttributes.kVector0,  { count: 4, location: 11 });
-        all.set(InstancedAttributes.kVector1,  { count: 4, location: 12 });
-        all.set(InstancedAttributes.kVector2,  { count: 4, location: 13 });
-        all.set(InstancedAttributes.kVector3,  { count: 4, location: 14 });
+        all.set(InstancedAttributes.kRect,          { count: 4, location: 8 });
+        all.set(InstancedAttributes.kScaleRotDepth, { count: 4, location: 9 });
+        all.set(InstancedAttributes.kColor,         { count: 4, location: 10 });
+        all.set(InstancedAttributes.kVector0,       { count: 4, location: 11 });
+        all.set(InstancedAttributes.kVector1,       { count: 4, location: 12 });
+        all.set(InstancedAttributes.kVector2,       { count: 4, location: 13 });
+        all.set(InstancedAttributes.kVector3,       { count: 4, location: 14 });
     }
 }
 
@@ -362,6 +360,22 @@ class BlendMode
     static kScreen = 5;
 
     static isValid(mode) { return (Number.isInteger(mode) === true && mode >= BlendMode.kAlpha && mode <= BlendMode.kScreen); }
+}
+
+/*
+    How draws use the depth buffer (see RenderState.setDepthMode()). 2D draws in
+    layer order without one; RenderBatcher uses it for layers with
+    setLayerAlphaDepth() on, drawing them once to mark and once to test.
+
+        kOff   Not used
+        kMark  Writes depth only, no color, keeping the nearest
+        kTest  Draws color where nothing nearer was marked; depth is left alone
+*/
+class DepthMode
+{
+    static kOff = 0;
+    static kMark = 1;
+    static kTest = 2;
 }
 
 // How a SpriteSequence plays through its frames

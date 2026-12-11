@@ -20,8 +20,9 @@
     its parent. Made a root again, it's back where it was.
 
     Order: update(), render() and submit() go through the roots in the order
-    they were added. A layer only decides where a root's tree is drawn (see
-    RenderBatcher), not when it's updated.
+    they were added. A layer, and an Entity's layer z within it
+    (Entity.setLayerZ()), only decide where it's drawn (see RenderBatcher),
+    not when it's updated.
 
     Changes during a pass: add(), remove(), setLayer() and clear() made while
     update(), render() or submit() is running (from an Entity's update(), say,

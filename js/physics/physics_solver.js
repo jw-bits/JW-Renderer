@@ -162,7 +162,7 @@ class PhysicsSolver
     #pairs;          // This island's contact pairs, in the order walked
     #constraints;    // Pool: #constraints[i] is #pairs[i]'s
     #world;          // Scratch world manifold
-    #xfA;            // Scratch poses
+    #xfA;            // Scratch PhysicsPoses
     #xfB;
 
     constructor(tolerances)
@@ -173,8 +173,8 @@ class PhysicsSolver
         this.#pairs = [];
         this.#constraints = [];
         this.#world = PhysicsManifold.makeWorld();
-        this.#xfA = { p: new Vector2(), qs: 0.0, qc: 1.0 };
-        this.#xfB = { p: new Vector2(), qs: 0.0, qc: 1.0 };
+        this.#xfA = new PhysicsPose();
+        this.#xfB = new PhysicsPose();
     }
 
     /*
@@ -485,14 +485,26 @@ class PhysicsSolver
         let cAx = bodyA.c.x, cAy = bodyA.c.y, aA = bodyA.a;
         let cBx = bodyB.c.x, cBy = bodyB.c.y, aB = bodyB.a;
         let minSeparation = 0.0;
+        let qAc = Math.cos(aA), qAs = Math.sin(aA);
+        let qBc = Math.cos(aB), qBs = Math.sin(aB);
 
         for (let j = 0; j < cc.positionPointCount; ++j)
         {
-            // getTransform(): the poses from the centers and angles as they are now
-            const qAc = Math.cos(aA), qAs = Math.sin(aA);
+            // getTransform(): the poses from the centers and angles as they are now (a body that can't turn, e.g. static, keeps its angle)
+            if (j > 0 && iA !== 0.0)
+            {
+                qAc = Math.cos(aA);
+                qAs = Math.sin(aA);
+            }
+
+            if (j > 0 && iB !== 0.0)
+            {
+                qBc = Math.cos(aB);
+                qBs = Math.sin(aB);
+            }
+
             const pAx = cAx - (qAc * lcAx - qAs * lcAy);
             const pAy = cAy - (qAs * lcAx + qAc * lcAy);
-            const qBc = Math.cos(aB), qBs = Math.sin(aB);
             const pBx = cBx - (qBc * lcBx - qBs * lcBy);
             const pBy = cBy - (qBs * lcBx + qBc * lcBy);
 
@@ -605,8 +617,8 @@ class PhysicsSolver
         const cBx = bodyB.c.x, cBy = bodyB.c.y;
         const vAx = bodyA.v.x, vAy = bodyA.v.y, wA = bodyA.w;
         const vBx = bodyB.v.x, vBy = bodyB.v.y, wB = bodyB.w;
-        const xfA = PhysicsSolver.#poseOf(this.#xfA, bodyA);
-        const xfB = PhysicsSolver.#poseOf(this.#xfB, bodyB);
+        const xfA = this.#xfA.setFromCenter(bodyA.c, bodyA.a, bodyA.localCenter);
+        const xfB = this.#xfB.setFromCenter(bodyB.c, bodyB.a, bodyB.localCenter);
         const world = this.#world;
 
         cc.pair.manifold.getWorldManifold(world, xfA, cc.radiusA, xfB, cc.radiusB);
@@ -889,17 +901,6 @@ class PhysicsSolver
             points[j].normalImpulse = cc.points[j].normalImpulse;
             points[j].tangentImpulse = cc.points[j].tangentImpulse;
         }
-    }
-
-    // body's pose from its center of mass and angle (Box2D's getTransform()), into xf, which is returned
-    static #poseOf(xf, body)
-    {
-        const lc = body.localCenter;
-
-        xf.qc = Math.cos(body.a);
-        xf.qs = Math.sin(body.a);
-        xf.p.setXY(body.c.x - ((xf.qc * lc.x) - (xf.qs * lc.y)), body.c.y - ((xf.qs * lc.x) + (xf.qc * lc.y)));
-            return xf;
     }
 
     static #clamp(x, lo, hi)

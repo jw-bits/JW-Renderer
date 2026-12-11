@@ -440,8 +440,11 @@ class Shapes
                     Something that needs it off for a moment (a clear, a blit) saves it
                     with getScissor(), turns it off and puts it back with setScissor(saved).
 
-    Fixed state the 2D renderer never changes (depth test, face culling and
-    stencil test off, every color channel written) is set by applyDefaults(),
+        Depth mode  setDepthMode(), see DepthMode. Off, except while RenderBatcher draws a
+                    layer with setLayerAlphaDepth() on; it turns it off again afterwards.
+
+    Fixed state the 2D renderer never changes (face culling and stencil test
+    off) is set by applyDefaults(), along with the depth mode (off),
     which WGLV calls when the context is made and when it comes back after
     being lost. Anything that changes it (a debug pass) must put it back.
 
@@ -454,6 +457,7 @@ class Shapes
 class RenderState
 {
     static #blendMode = -1;     // -1: unknown, the next setBlendMode() sends it
+    static #depthMode = -1;     // -1: unknown, the next setDepthMode() sends it
     static #scissorOn = -1;     // -1: unknown, 0: off, 1: on
     static #scissorRect = { x: 0, y: 0, w: -1, h: -1 }; // w -1: unknown
     static #changes = 0;        // GL calls sent, ever
@@ -517,6 +521,55 @@ class RenderState
     // The last mode set, or -1 if it's unknown (after invalidate())
     static getBlendMode() { return RenderState.#blendMode; }
 
+    // Returns false (changing nothing) if mode isn't a DepthMode
+    static setDepthMode(mode)
+    {
+        if (mode === RenderState.#depthMode)
+            return true;
+
+        const gl = WGLV.context;
+
+        switch (mode)
+        {
+            case DepthMode.kOff:
+                gl.disable(gl.DEPTH_TEST);
+                gl.disable(gl.POLYGON_OFFSET_FILL);
+                gl.depthMask(true); // Nothing's written with the test off; it's on so gl.clear() can clear depth
+                gl.colorMask(true, true, true, true);
+                RenderState.#changes += 4;
+                break;
+
+            case DepthMode.kMark:
+                gl.enable(gl.DEPTH_TEST);
+                gl.depthFunc(gl.LESS);
+                gl.disable(gl.POLYGON_OFFSET_FILL);
+                gl.depthMask(true);
+                gl.colorMask(false, false, false, false);
+                RenderState.#changes += 5;
+                break;
+
+            case DepthMode.kTest:
+                gl.enable(gl.DEPTH_TEST);
+                gl.depthFunc(gl.LEQUAL);
+                gl.enable(gl.POLYGON_OFFSET_FILL);
+                gl.polygonOffset(0.0, -4.0); // Slightly nearer than it was marked, so rounding can't hide a model behind its own mark
+                gl.depthMask(false);
+                gl.colorMask(true, true, true, true);
+                RenderState.#changes += 6;
+                break;
+
+            default:
+                console.error("RenderState.setDepthMode() needs a DepthMode such as DepthMode.kOff");
+                    return false;
+        }
+
+        RenderState.#depthMode = mode;
+            return true;
+    }
+
+    // The last mode set, or -1 if it's unknown (after invalidate())
+    static getDepthMode() { return RenderState.#depthMode; }
+
     /*
         Clips drawing to rect ({ x, y, w, h } in the surface's pixels, bottom-left
         origin), or turns clipping off with null. Sends only what changed.
@@ -571,10 +624,10 @@ class RenderState
     }
 
     /*
-        Sets the state the 2D renderer never changes: depth test, face culling and
-        stencil test off, every color channel written. Forgets everything remembered
-        (invalidate()), then turns the scissor test off. WGLV calls it when the context
-        is made and when it comes back after being lost.
+        Sets the state the 2D renderer never changes: face culling and stencil test
+        off. Forgets everything remembered (invalidate()), then turns the scissor test
+        and the depth mode off. WGLV calls it when the context is made and when it comes
+        back after being lost.
     */
     static applyDefaults()
     {
@@ -585,12 +638,11 @@ class RenderState
 
         RenderState.invalidate();
 
-        gl.disable(gl.DEPTH_TEST); // No depth buffer: 2D draws in layer order
         gl.disable(gl.CULL_FACE);
         gl.disable(gl.STENCIL_TEST);
-        gl.colorMask(true, true, true, true);
-        RenderState.#changes += 4;
+        RenderState.#changes += 2;
 
+        RenderState.setDepthMode(DepthMode.kOff); // 2D draws in layer order
         RenderState.setScissor(null);
     }
 
@@ -598,6 +650,7 @@ class RenderState
     static invalidate()
     {
         RenderState.#blendMode = -1;
+        RenderState.#depthMode = -1;
         RenderState.#scissorOn = -1;
         RenderState.#scissorRect.w = -1;
     }

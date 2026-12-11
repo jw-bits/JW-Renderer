@@ -15,7 +15,7 @@
 */
 class MotionBase
 {
-    static #kColor = new Vector4(); // Scratch for applyChannels()
+    static #kColor = new Vector4(); // Scratch for #clampColor()
 
     #time;       // Seconds in, 0 to getDuration()
     #isReversed; // True while heading back to the start
@@ -107,8 +107,8 @@ class MotionBase
 
     /*
         Writes the MotionChannel parts in channels of state (a MotionState) to entity:
-        its local transform, and its color (Entity.setColor(), each part clamped to
-        0 - 1, as Back and Elastic easings overshoot). Entities sharing a model each
+        its local transform, its color and its tint (Entity.setColor() and setTint(),
+        each part clamped to 0 - 1, as Back and Elastic easings overshoot). Entities sharing a model each
         keep their own color.
     */
     static applyChannels(state, entity, channels = MotionChannel.kAll)
@@ -128,12 +128,20 @@ class MotionBase
             entity.setShear(t.getShear());
 
         if ((channels & MotionChannel.kColor) !== 0)
-        {
-            const c = state.color;
-            let clamped = MotionBase.#kColor;
+            entity.setColor(MotionBase.#clampColor(state.color)); // Copied
 
-            clamped.setRGBA(MathUtil.clamp01(c.x), MathUtil.clamp01(c.y), MathUtil.clamp01(c.z), MathUtil.clamp01(c.w));
-            entity.setColor(clamped); // Copied
-        }
+        if ((channels & MotionChannel.kTint) !== 0)
+            entity.setTint(MotionBase.#clampColor(state.tint)); // Copied
+    }
+
+    // *** Internal Methods ***
+
+    // c (a Vector4) with each part clamped to 0 - 1; shared, so use it right away
+    static #clampColor(c)
+    {
+        let clamped = MotionBase.#kColor;
+
+        clamped.setRGBA(MathUtil.clamp01(c.x), MathUtil.clamp01(c.y), MathUtil.clamp01(c.z), MathUtil.clamp01(c.w));
+            return clamped;
     }
 }

@@ -5,17 +5,24 @@
     then draws them all in one go, layer by layer, grouped by Material.
 
     Layers run 0 - 7: 0 is drawn first (farthest back), 7 last (top-most).
-    Within a layer, models are drawn in groups, binding once per group:
+    Within a layer, each thing submitted has a layer z (a whole number, 0 unless
+    given): higher is in front. Models with the same layer z are drawn in
+    groups, binding once per group:
         - Instanced: models that canInstance() (Rect2D, Text2D, Sprite) are grouped
           by their textures and samplers (Material.getTextureKey()), whatever their
           Material's shader, and each group is a single instanced draw call. So a
           Sprite and a Rect2D drawing the same atlas share one call.
         - Everything else is grouped by Material and drawn one model at a time.
 
-    Order: layers are always drawn in order, and within one group the
-    submission order is kept. Different groups in the same layer may be
-    drawn in any order, so use separate layers for things that must overlap
-    a certain way (e.g. board 0, pieces 2, UI 5).
+    Order: layers are always drawn in order (e.g. board 0, pieces 2, UI 5), then
+    layer z within each, and within one group the submission order is kept.
+    Different groups with the same layer and layer z may be drawn in any
+    order, so give things that must overlap a certain way different ones.
+
+    Layer z and draw calls: each layer z in use is drawn apart, so more of them
+    can mean more draw calls. Where one ends and the next starts with the same
+    group, the two are drawn as one: sprites from one atlas, each with a
+    layer z of its own (sorted by y, say), are still a single draw call.
 
     Usage:
         let batcher = new RenderBatcher(); // After WGLV.init()
@@ -26,7 +33,8 @@
         batcher.submit(piece, t.setPosition(x, y), 2);   // The same model can be submitted again...
         batcher.submit(piece, t.setPosition(x2, y2), 2); // ...at another place each time
         batcher.submit(label, labelTransform, 5);        // A Text2D
-        entity.submit(batcher, 3);                       // An Entity's model, and its children's
+        batcher.submit(tree, treeTransform, 2, null, Vector4.kWhite, 10); // Layer 2, in front of its pieces (layer z 10)
+        entity.submit(batcher, 3);                       // An Entity's model, and its children's, at their layer z (Entity.setLayerZ())
         batcher.render();                                // Draws everything and empties the batcher
 
     submit() captures the transform (the model's anchor: see
@@ -37,8 +45,8 @@
     unload or reload a model between submit() and render().
 
     Anything else that draws itself (e.g. Particles2D) can go on a layer with
-    submitDrawable(obj, layer): obj.render() is called after that layer's
-    models, in submission order. Nothing is captured; it draws as it is then.
+    submitDrawable(obj, layer, layerZ): obj.render() is called after the models
+    with that layer and layer z, in submission order. Nothing is captured; it draws as it is then.
 
     Lighting: setLayerLit(layer, true) lights every instanced model on that
     layer with the LightSet's lights (see lighting.js), still one draw call per
@@ -48,6 +56,26 @@
     drawn one at a time (RoundedRect2D, NinePatch2D, custom shaders) and
     drawables draw as they always do. Call LightSet.apply() each frame before
     render().
+
+    Alpha depth: setLayerAlphaDepth(layer, true) makes instanced models on
+    that layer hide what's below them wherever their texture is opaque, even
+    while they're faded. So a ship made of several sprites fades as one,
+    instead of its lower pieces showing through its upper ones. Give pieces
+    that overlap different layer z values: those with the same one don't hide
+    each other.
+        - Each instanced group is drawn twice: once to mark its opaque pixels
+          in the depth buffer, once as usual, skipping pixels that are below a
+          mark. A layer using only one layer z is drawn once.
+        - It needs a depth buffer: WGLV.init(canvasId, { depth: true }), or the
+          depth option of a RenderTarget, PostChain or CachedLayer. Without
+          one, the layer draws as usual.
+        - Only the texture's alpha counts, so a model made see-through by its
+          color alone also hides what's below it, at any alpha. Keep one that
+          should be seen through on another layer.
+        - Models drawn one at a time and drawables hide nothing and are never
+          hidden. Additive, multiply and screen models hide nothing.
+
+        batcher.setLayerAlphaDepth(Layers.kShips, true);
 
     Camera: setCamera(camera) gives the batcher one Camera2D. Every layer
     follows it (drawn through it, in world units) unless
@@ -114,15 +142,16 @@ class RenderBatcher
     static kMaxLayer = 7;
     static kLayerCount = 8;
 
-    static #kFloatsPerInstance = 15; // Rect (4), scale + rotation (3), color (4), UV rect (4)
+    static #kFloatsPerInstance = 16; // Rect (4), scale + rotation + depth (4), color (4), UV rect (4)
     static #kStartCapacity = 64;     // Instances; grows as needed
     static #kCullBox = new Bounds2D(); // Scratch for #isOutOfView()
     static #kCameraRect = new Vector4();
     static #kSurfaceRect = new Vector4();
 
-    #groups;      // Per layer: group key (texture key string for instanced, else the Material) -> bucket, in order of first submission
-    #drawables;   // Per layer: objects with render(), drawn after the layer's models
+    #layers;      // Per layer: { slices, byZ, last }: its slices (one for each layer z in use), the same by layer z, and the one last submitted to (or null)
     #litLayers;   // Per layer: true if its instanced models are lit
+    #alphaDepthLayers;  // Per layer: true if its instanced models hide what's below them (see setLayerAlphaDepth())
+    #isNoDepthReported; // True once a missing depth buffer has been reported
     #ignoresCamera; // Per layer: true if it draws in screen design units whatever the camera
     #culledLayers;  // Per layer: true if submit() skips models out of view
     #culled;        // Models skipped as out of view since the last render()
@@ -139,6 +168,8 @@ class RenderBatcher
     #poolUsed;
     #buckets;     // Bucket objects ({ entries, isInstanced, instFirst }: one group's entries, in submission order) reused from frame to frame
     #bucketsUsed;
+    #slices;      // Slice objects ({ z, depth, groups, drawables }) reused from frame to frame. groups: group key (texture key string for instanced, else the Material) -> bucket, in order of first submission; drawables: objects with render(), drawn after them; depth: its instanced models' (0 unless on an alpha depth layer)
+    #slicesUsed;
 
     // Instanced Rect2D drawing; null shader if it couldn't be set up (every model is drawn on its own then)
     #instShader;
@@ -150,14 +181,17 @@ class RenderBatcher
     // a Shader; null until first needed, false if it couldn't be built
     #litShaders;
 
+    #markShader;    // Marks alpha depth layers; null until first needed, false if it couldn't be built
+
     #drawCalls;     // Draw calls made by the last render()
     #binder;        // BatchBinder: skips binds that would change nothing
 
     constructor()
     {
-        this.#groups = [];
-        this.#drawables = [];
+        this.#layers = [];
         this.#litLayers = [];
+        this.#alphaDepthLayers = [];
+        this.#isNoDepthReported = false;
         this.#ignoresCamera = [];
         this.#culledLayers = [];
         this.#culled = 0;
@@ -173,9 +207,9 @@ class RenderBatcher
 
         for (let i = 0; i < RenderBatcher.kLayerCount; ++i)
         {
-            this.#groups.push(new Map());
-            this.#drawables.push([]);
+            this.#layers.push({ slices: [], byZ: new Map(), last: null });
             this.#litLayers.push(false);
+            this.#alphaDepthLayers.push(false);
             this.#ignoresCamera.push(false);
             this.#culledLayers.push(false);
             this.#postBegins.push([]);
@@ -183,11 +217,14 @@ class RenderBatcher
         }
 
         this.#litShaders = [null, null];
+        this.#markShader = null;
 
         this.#pool = [];
         this.#poolUsed = 0;
         this.#buckets = [];
         this.#bucketsUsed = 0;
+        this.#slices = [];
+        this.#slicesUsed = 0;
 
         this.#instShader = null;
         this.#instMesh = new InstancedQuadMesh();
@@ -206,15 +243,22 @@ class RenderBatcher
         (a Transform2D, copied: its position is the model's anchor), on a layer from
         0 (back) to 7 (front). material draws it instead of its own (see
         Model2D.render()), or null for its own; color (a Vector4, copied) tints it,
-        white by default. Returns false if it isn't loaded, or the transform, layer
-        or material isn't valid. On a culled layer (setLayerCulled()) a model out of
+        white by default. layerZ is its place within the layer (a whole number, higher
+        in front). Returns false if it isn't loaded, or the transform, layer, material
+        or layerZ isn't valid. On a culled layer (setLayerCulled()) a model out of
         view is skipped, and still returns true.
     */
-    submit(model, transform, layer = 0, material = null, color = Vector4.kWhite)
+    submit(model, transform, layer = 0, material = null, color = Vector4.kWhite, layerZ = 0)
     {
         if (Number.isInteger(layer) === false || layer < RenderBatcher.kMinLayer || layer > RenderBatcher.kMaxLayer)
         {
             console.error(`RenderBatcher.submit(): layer must be ${RenderBatcher.kMinLayer} - ${RenderBatcher.kMaxLayer}`);
+                return false;
+        }
+
+        if (Number.isInteger(layerZ) === false)
+        {
+            console.error("RenderBatcher.submit(): layerZ must be a whole number");
                 return false;
         }
 
@@ -253,7 +297,8 @@ class RenderBatcher
         material = material ?? model.getMaterial();
         const instanced = (this.#instShader !== null && model.canInstance(material) === true);
         const key = instanced ? material.getTextureKey() : material; // Strings and Materials never collide as Map keys
-        let groups = this.#groups[layer];
+        const slice = this.#getSlice(layer, layerZ);
+        let groups = slice.groups;
         let bucket = groups.get(key);
 
         if (bucket === undefined)
@@ -264,6 +309,7 @@ class RenderBatcher
 
         e.model = model;
         e.material = material;
+        e.slice = slice;
         e.uvRect.copy(model.getUVRect());
 
         const c = color ?? Vector4.kWhite;
@@ -275,14 +321,21 @@ class RenderBatcher
 
     /*
         Queues anything with a render() method (e.g. Particles2D) on a layer. It's drawn
-        after that layer's models, as it is at render() time. Returns false if it has no
-        render() or the layer isn't valid.
+        after that layer's models with the same layerZ (a whole number, higher in front),
+        as it is at render() time. Returns false if it has no render() or the layer or
+        layerZ isn't valid.
     */
-    submitDrawable(drawable, layer = 0)
+    submitDrawable(drawable, layer = 0, layerZ = 0)
     {
         if (Number.isInteger(layer) === false || layer < RenderBatcher.kMinLayer || layer > RenderBatcher.kMaxLayer)
         {
             console.error(`RenderBatcher.submitDrawable(): layer must be ${RenderBatcher.kMinLayer} - ${RenderBatcher.kMaxLayer}`);
+                return false;
+        }
+
+        if (Number.isInteger(layerZ) === false)
+        {
+            console.error("RenderBatcher.submitDrawable(): layerZ must be a whole number");
                 return false;
         }
 
@@ -292,7 +345,7 @@ class RenderBatcher
                 return false;
         }
 
-        this.#drawables[layer].push(drawable);
+        this.#getSlice(layer, layerZ).drawables.push(drawable);
             return true;
     }
 
@@ -314,6 +367,25 @@ class RenderBatcher
     }
 
     isLayerLit(layer) { return (this.#litLayers[layer] === true); }
+
+    /*
+        Whether a layer's instanced models hide what's below them on that layer wherever
+        their texture is opaque, even while faded (true), or not (false, the default; see
+        the top of this file). Kept until changed. Returns false if the layer isn't valid.
+    */
+    setLayerAlphaDepth(layer, on)
+    {
+        if (Number.isInteger(layer) === false || layer < RenderBatcher.kMinLayer || layer > RenderBatcher.kMaxLayer)
+        {
+            console.error(`RenderBatcher.setLayerAlphaDepth(): layer must be ${RenderBatcher.kMinLayer} - ${RenderBatcher.kMaxLayer}`);
+                return false;
+        }
+
+        this.#alphaDepthLayers[layer] = (on === true);
+            return true;
+    }
+
+    isLayerAlphaDepth(layer) { return (this.#alphaDepthLayers[layer] === true); }
 
     // The Camera2D the layers follow, or null for none (every layer in screen design units). Kept until changed.
     setCamera(camera)
@@ -434,6 +506,7 @@ class RenderBatcher
 
         const before = ClipSpace.getCamera(); // Put back afterwards
 
+        this.#sortLayers();      // Before the upload, as it can merge buckets
         this.#uploadInstances(); // Every layer's instanced values, in one upload
 
         for (let l = 0; l < RenderBatcher.kLayerCount; ++l)
@@ -444,12 +517,18 @@ class RenderBatcher
                 binder.reset(); // The chain may have bound its own
             }
 
-            if (this.#groups[l].size > 0 || this.#drawables[l].length > 0)
-            {
-                ClipSpace.setCamera((this.#ignoresCamera[l] === true) ? null : this.#camera);
-                this.#renderModels(this.#groups[l], this.#litLayers[l]);
+            const slices = this.#layers[l].slices;
 
-                for (const d of this.#drawables[l])
+            if (slices.length > 0)
+                ClipSpace.setCamera((this.#ignoresCamera[l] === true) ? null : this.#camera);
+
+            const isMarked = (this.#alphaDepthLayers[l] === true && this.#markLayer(slices) === true);
+
+            for (const s of slices)
+            {
+                this.#renderModels(s.groups, this.#litLayers[l], isMarked);
+
+                for (const d of s.drawables)
                 {
                     d.render();
                     binder.reset(); // It binds its own
@@ -479,8 +558,16 @@ class RenderBatcher
     {
         for (let l = 0; l < RenderBatcher.kLayerCount; ++l)
         {
-            this.#groups[l].clear();
-            this.#drawables[l].length = 0;
+            let layer = this.#layers[l];
+            layer.slices.length = 0;
+            layer.byZ.clear();
+            layer.last = null;
+        }
+
+        for (let i = 0; i < this.#slicesUsed; ++i)
+        {
+            this.#slices[i].groups.clear();
+            this.#slices[i].drawables.length = 0;
         }
 
         for (let i = 0; i < this.#poolUsed; ++i)
@@ -494,6 +581,7 @@ class RenderBatcher
 
         this.#poolUsed = 0;
         this.#bucketsUsed = 0;
+        this.#slicesUsed = 0;
         this.#culled = 0;
     }
 
@@ -518,6 +606,7 @@ class RenderBatcher
         this.#instData = null;
         this.#instCapacity = 0;
         this.#litShaders = [null, null]; // LightSet's; shared, so left loaded
+        this.#markShader = null;         // ShaderManager's, shared; left loaded
     }
 
     // *** Internal Methods ***
@@ -585,7 +674,7 @@ class RenderBatcher
     {
         for (let l = first; l <= last; ++l)
         {
-            if (this.#groups[l].size > 0 || this.#drawables[l].length > 0)
+            if (this.#layers[l].slices.length > 0) // A slice is only made to put something in it
                 return true;
         }
 
@@ -596,7 +685,7 @@ class RenderBatcher
         Writes every instanced bucket's values into #instData, each bucket's run starting
         at its instFirst, and uploads them all at once. Buckets are already grouped
         and in submission order (see submit()), so nothing is sorted. Runs go in the
-        order buckets were first used, whatever their layer: each group draws only its own.
+        order buckets were first used, whatever their layer or layer z: each group draws only its own.
     */
     #uploadInstances()
     {
@@ -642,6 +731,7 @@ class RenderBatcher
                 d[o++] = t.getScaleX();
                 d[o++] = t.getScaleY();
                 d[o++] = t.getRotation();
+                d[o++] = e.slice.depth; // Its own slice's, even after its group was merged into another's
                 d[o++] = e.color.x;
                 d[o++] = e.color.y;
                 d[o++] = e.color.z;
@@ -657,30 +747,167 @@ class RenderBatcher
         this.#instMesh.updateInstanceData(d, 0, o);
     }
 
-    // Draws one layer's models, group by group in order of first submission; lit lights the instanced groups
-    #renderModels(groups, lit)
+    /*
+        Puts each layer's slices in layer z order. Where one slice ends with the group
+        the next starts with (no drawables between), the next's models move into the
+        first's bucket, after its own, so they're drawn together. On an alpha depth
+        layer, each slice also gets its depth.
+    */
+    #sortLayers()
+    {
+        for (let l = 0; l < RenderBatcher.kLayerCount; ++l)
+        {
+            const layer = this.#layers[l];
+            const count = layer.slices.length;
+
+            if (count < 2)
+                continue;
+
+            layer.slices.sort((a, b) => a.z - b.z);
+
+            if (this.#alphaDepthLayers[l] === true)
+            {
+                // By place, as layer z can be any size: evenly spaced between 1 (the farthest) and -1, exclusive
+                for (let i = 0; i < count; ++i)
+                    layer.slices[i].depth = 1.0 - ((2.0 * (i + 1)) / (count + 1));
+            }
+
+            let lastKey = null; // The group drawn last so far, or null after drawables
+            let lastBucket = null;
+
+            for (const s of layer.slices)
+            {
+                for (const [key, bucket] of s.groups)
+                {
+                    if (key === lastKey)
+                    {
+                        for (const e of bucket.entries)
+                            lastBucket.entries.push(e);
+
+                        bucket.entries.length = 0; // Left empty: nothing to upload
+                        s.groups.delete(key);      // ...or draw
+                        continue;
+                    }
+
+                    lastKey = key;
+                    lastBucket = bucket;
+                }
+
+                if (s.drawables.length > 0)
+                    lastKey = null;
+            }
+        }
+    }
+
+    /*
+        Draws one slice's models, group by group in order of first submission; lit lights
+        the instanced groups, and isMarked (after #markLayer()) skips their hidden pixels.
+    */
+    #renderModels(groups, lit, isMarked)
     {
         // Each bucket is one group: all instanced with the same textures, or all the same Material drawn one at a time
         for (const bucket of groups.values())
         {
             if (bucket.isInstanced === true)
-                this.#drawInstanced(bucket, lit);
+            {
+                if (isMarked === true)
+                {
+                    RenderState.setDepthMode(DepthMode.kTest);
+                    this.#drawInstanced(bucket, lit);
+                    RenderState.setDepthMode(DepthMode.kOff); // For whatever's next
+                }
+                else
+                    this.#drawInstanced(bucket, lit);
+            }
             else
                 this.#drawEach(bucket.entries);
         }
     }
+
+    /*
+        For an alpha depth layer: draws its instanced groups' opaque pixels into the depth
+        buffer, the nearest (highest layer z) kept, and no color. Returns false (drawing
+        nothing) if it can't, or nothing could be hidden as there's only one slice.
+    */
+    #markLayer(slices)
+    {
+        if (slices.length < 2)
+            return false;
+
+        if (RenderTargetStack.hasDepthBuffer() === false)
+        {
+            if (this.#isNoDepthReported === false)
+            {
+                console.error("RenderBatcher: a layer with setLayerAlphaDepth() on is being drawn without a depth buffer, so it will draw as usual (see WGLV.init()'s and RenderTarget's depth)");
+                this.#isNoDepthReported = true;
+            }
+
+            return false;
+        }
+
+        const shader = this.#getMarkShader();
+
+        if (shader === false)
+            return false;
+
+        const gl = WGLV.context;
+
+        RenderState.setDepthMode(DepthMode.kMark); // Before the clear, which needs depth writes on
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+
+        for (const s of slices)
+        {
+            for (const bucket of s.groups.values())
+            {
+                if (bucket.isInstanced === true && RenderBatcher.#canHide(bucket.entries[0].material.getBlendMode()) === true)
+                    this.#drawBucket(bucket, shader);
+            }
+        }
+
+        RenderState.setDepthMode(DepthMode.kOff);
+            return true;
+    }
+
+    // True for blend modes that cover what's below; the others (a glow) mix with it, however opaque their texture is
+    static #canHide(blendMode) { return (blendMode === BlendMode.kAlpha || blendMode === BlendMode.kPremultiplied || blendMode === BlendMode.kNone); }
 
     #nextEntry()
     {
         if (this.#poolUsed === this.#pool.length)
         {
             this.#pool.push({
-                model: null, material: null,
+                model: null, material: null, slice: null,
                 transform: new Transform2D(), color: new Vector4(), uvRect: new UVRect()
             });
         }
 
         return this.#pool[this.#poolUsed++];
+    }
+
+    // The slice for layerZ on a layer, made if nothing's there yet
+    #getSlice(layer, layerZ)
+    {
+        let l = this.#layers[layer];
+
+        if (l.last !== null && l.last.z === layerZ)
+            return l.last;
+
+        let slice = l.byZ.get(layerZ);
+
+        if (slice === undefined)
+        {
+            if (this.#slicesUsed === this.#slices.length)
+                this.#slices.push({ z: 0, depth: 0.0, groups: new Map(), drawables: [] });
+
+            slice = this.#slices[this.#slicesUsed++];
+            slice.z = layerZ;
+            slice.depth = 0.0;
+            l.slices.push(slice);
+            l.byZ.set(layerZ, slice);
+        }
+
+        l.last = slice;
+            return slice;
     }
 
     // An empty bucket for a new group, reused from the pool
@@ -754,23 +981,27 @@ class RenderBatcher
     // Draws quads sharing textures and samplers in one instanced call, from the values #uploadInstances() sent; lit uses a lit shader
     #drawInstanced(bucket, lit)
     {
-        // Any Material in the group has the same textures and samplers; bind just those, then the instanced shader
-        const list = bucket.entries;
-        const material = list[0].material;
         let shader = this.#instShader;
 
         if (lit === true)
         {
-            const litShader = this.#getLitShader(material.getTexture(1) !== null); // Texture 1 is the normal map
+            const litShader = this.#getLitShader(bucket.entries[0].material.getTexture(1) !== null); // Texture 1 is the normal map
 
             if (litShader !== false)
                 shader = litShader;
         }
 
-        this.#binder.bindMaterial(material, false);
+        this.#drawBucket(bucket, shader);
+    }
+
+    // Draws an instanced bucket with shader
+    #drawBucket(bucket, shader)
+    {
+        // Any Material in the group has the same textures and samplers; bind just those, then the shader
+        this.#binder.bindMaterial(bucket.entries[0].material, false);
         this.#binder.bindShader(shader); // Positions reach the screen through the Frame block (ClipSpace)
 
-        this.#instMesh.render(list.length, bucket.instFirst);
+        this.#instMesh.render(bucket.entries.length, bucket.instFirst);
 
         ++this.#drawCalls;
     }
@@ -820,6 +1051,31 @@ class RenderBatcher
         return this.#litShaders[i];
     }
 
+    // The shader #markLayer() draws with, set up the first time; false (layers draw as usual) if it can't be built
+    #getMarkShader()
+    {
+        if (this.#markShader === null)
+        {
+            const shader = ShaderManager.get(MarkRect2DInstancedShaderSource); // Shared by every batcher
+
+            if (shader === null)
+            {
+                console.error("RenderBatcher: the marking shader couldn't be built; layers with setLayerAlphaDepth() on will draw as usual");
+                this.#markShader = false;
+            }
+            else
+            {
+                // As for #getLitShader()'s
+                this.#binder.bindShader(shader);
+                WGLV.context.uniform1i(shader.getUniform("u_tex0"), 0);
+
+                this.#markShader = shader;
+            }
+        }
+
+        return this.#markShader;
+    }
+
     #setupInstancing()
     {
         const gl = WGLV.context;
@@ -835,9 +1091,9 @@ class RenderBatcher
         // Unit quad (0,0) - (1,1), shared by every instance, plus the interleaved per-instance values
         const attribs = [
             [InstancedAttributes.kRect, 0],
-            [InstancedAttributes.kScaleRot, 4],
-            [InstancedAttributes.kColor, 7],
-            [InstancedAttributes.kVector0, 11] // UV rect
+            [InstancedAttributes.kScaleRotDepth, 4],
+            [InstancedAttributes.kColor, 8],
+            [InstancedAttributes.kVector0, 12] // UV rect
         ];
 
         if (this.#instMesh.load(new Float32Array([0, 0,  1, 0,  1, 1,  0, 1]), RenderBatcher.#kFloatsPerInstance, attribs) === false)
@@ -1022,8 +1278,9 @@ class CachedLayer
     }
 
     /*
-        Covers the design rect (x, y, width, height). options: { format, samples } as for
-        RenderTarget (samples smooths shapes' edges). Returns false on failure.
+        Covers the design rect (x, y, width, height). options: { format, samples, depth } as for
+        RenderTarget (samples smooths shapes' edges; depth, if what's drawn uses
+        RenderBatcher.setLayerAlphaDepth()). Returns false on failure.
     */
     load(x, y, width, height, options = null)
     {

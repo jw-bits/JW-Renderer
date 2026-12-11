@@ -1,6 +1,56 @@
 "use strict";
 
 /*
+    Physics utils - Small classes the physics files share: PhysicsPose (a
+    body's pose) and PhysicsContact (what contact handlers are given).
+
+    PhysicsPose - A pose as Box2D's Transform: p (a Vector2, the body's
+    origin) and the sine qs and cosine qc of its angle. Each PhysicsBody holds
+    one as body.xf, which collision, the solver and the queries take as a
+    body's pose.
+
+        let xf = new PhysicsPose();                          // At (0, 0), not turned
+        xf.set(100, 50, Math.PI / 4);
+        xf.setFromCenter(body.c, body.a, body.localCenter);  // Box2D's getTransform()
+        xf.setFromTransform(entity.getWorldTransform());     // Position and rotation (scale left out)
+*/
+class PhysicsPose
+{
+    p;
+    qs;
+    qc;
+
+    constructor()
+    {
+        this.p = new Vector2();
+        this.qs = 0.0;
+        this.qc = 1.0;
+    }
+
+    // The origin at (x, y), turned by angle (radians); returns this
+    set(x, y, angle)
+    {
+        this.p.setXY(x, y);
+        this.qs = Math.sin(angle);
+        this.qc = Math.cos(angle);
+            return this;
+    }
+
+    // The origin of a body whose center of mass is center (world) at angle, with localCenter its center in its own space (Box2D's getTransform()); returns this
+    setFromCenter(center, angle, localCenter)
+    {
+        this.qs = Math.sin(angle);
+        this.qc = Math.cos(angle);
+        this.p.setXY(center.x - ((this.qc * localCenter.x) - (this.qs * localCenter.y)),
+                     center.y - ((this.qs * localCenter.x) + (this.qc * localCenter.y)));
+            return this;
+    }
+
+    // A Transform2D's position and rotation (its scale is left out); returns this
+    setFromTransform(t) { return this.set(t.getX(), t.getY(), t.getRotation()); }
+}
+
+/*
     PhysicsContact - What a contact handler is told: two shapes that started or
     stopped touching, or (in a pre-solve or post-solve hook) that are touching
     now. The PhysicsBatcher hands one to a PhysicsEntity's handlers, turned to
@@ -179,7 +229,7 @@ class PhysicsContact
 
     getRestitution() { return (this.#pair === null) ? 0.0 : this.#pair.restitution; }
 
-    // See the top of this file; the same speed carries the other the same way whichever side calls it
+    // See PhysicsContact's notes above; the same speed carries the other the same way whichever side calls it
     setTangentSpeed(speed)
     {
         if (this.#canChange("setTangentSpeed", speed, -Infinity) === false)
@@ -267,7 +317,7 @@ class PhysicsContact
         if (this.#hasWorld === false)
         {
             const s = this.#source();
-            s.manifold.getWorldManifold(this.#world, s.bodyA, s.shapeA.radius, s.bodyB, s.shapeB.radius);
+            s.manifold.getWorldManifold(this.#world, s.bodyA.xf, s.shapeA.radius, s.bodyB.xf, s.shapeB.radius);
             this.#hasWorld = true;
         }
 
